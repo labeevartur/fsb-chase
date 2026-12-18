@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Операция «Перехват» — Гонки за преступником</title>
+  <link rel="stylesheet" href="fonts/fonts.css" />
+  <link rel="stylesheet" href="css/host.css" />
+</head>
+<body data-phase="lobby">
+  <div class="stage-wrap">
+    <canvas id="stage"></canvas>
+  </div>
+
+  <!-- Верхняя тактическая панель -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="siren-dot red"></span>
+      <span class="siren-dot blue"></span>
+      <div class="brand-text">
+        <div class="brand-title">ОПЕРАЦИЯ «ПЕРЕХВАТ»</div>
+        <div class="brand-sub">ГОНКИ ЗА ПРЕСТУПНИКОМ • ПРОЕКТОР</div>
+      </div>
+    </div>
+
+    <div class="radio-bar">
+      <span class="radio-tag">РАЦИЯ</span>
+      <span id="radioText">ЦЕНТР: Подключайтесь по QR-коду и готовьтесь к перехвату!</span>
+    </div>
+
+    <div class="top-actions">
+      <button id="btnMute" class="btn-ghost" type="button">🔊 Звук вкл (M)</button>
+      <button id="btnFull" class="btn-ghost" type="button">⛶ Экран (F)</button>
+    </div>
+  </header>
+
+  <!-- Лобби с QR-кодом -->
+  <main id="lobbyOverlay" class="lobby-overlay">
+    <section class="lobby-card">
+      <div class="lobby-left">
+        <div id="netStatus" class="net-pill wait">
+          <span class="net-dot"></span>
+          <span class="net-text">Подключение…</span>
+        </div>
+
+        <div class="qr-frame">
+          <canvas id="qrCanvas" width="248" height="248"></canvas>
+        </div>
+
+        <div class="room-box">
+          <span class="room-lbl">КОД КОМНАТЫ</span>
+          <span id="roomCode" class="room-code">----</span>
+        </div>
+        <div id="roomUrl" class="room-url"></div>
+        <div class="qr-hint">Наведи камеру телефона — откроется кнопка «ГАЗ!»</div>
+      </div>
+
+      <div class="lobby-right">
+        <div class="panel-row">
+          <div class="panel-label">РЕЖИМ ИГРЫ</div>
+          <div class="seg-group">
+            <button type="button" class="seg-btn active" data-mode="team">🛡 Команды</button>
+            <button type="button" class="seg-btn" data-mode="solo">🏎 Каждый за себя</button>
+          </div>
+          <div id="modeHint" class="mode-hint"></div>
+        </div>
+
+        <div class="panel-grid-2">
+          <div id="teamCountRow" class="panel-row">
+            <div class="panel-label">ОТРЯДОВ НА ТРАССЕ</div>
+            <div class="seg-group compact">
+              <button type="button" class="seg-btn" data-teams="2">2</button>
+              <button type="button" class="seg-btn" data-teams="3">3</button>
+              <button type="button" class="seg-btn active" data-teams="4">4</button>
+            </div>
+          </div>
+
+          <div class="panel-row">
+            <div class="panel-label">ДЛИНА ПОГОНИ</div>
+            <div class="seg-group compact">
+              <button type="button" class="seg-btn" data-len="short">Быстрая</button>
+              <button type="button" class="seg-btn active" data-len="standard">Стандарт</button>
+              <button type="button" class="seg-btn" data-len="long">Длинная</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="roster-header">
+          <span class="panel-label">ПОДКЛЮЧЁННЫЕ АГЕНТЫ</span>
+          <span id="playerCountBadge" class="count-badge">Ожидание агентов…</span>
+        </div>
+        <div id="rosterBox" class="roster-box"></div>
+
+        <div class="lobby-footer">
+          <div class="foot-left">
+            <button id="btnAddBot" class="btn-sec" type="button">+ Бот (B)</button>
+            <button id="btnClearBots" class="btn-sec subtle" type="button">Убрать ботов</button>
+          </div>
+          <button id="btnStart" class="btn-primary" type="button">🚨 НАЧАТЬ ПОГОНЮ (ПРОБЕЛ)</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Отсчёт перед стартом -->
+  <div id="countdownBanner" class="countdown-banner hidden">3</div>
+
+  <!-- HUD во время погони -->
+  <section id="raceHud" class="race-hud hidden">
+    <div class="hud-meta">
+      <div class="meta-pill">🎯 ДО ЦЕЛИ: <b id="hudDist">560 м</b></div>
+      <div class="meta-pill">⏱ ВРЕМЯ: <b id="hudTime">0.0 с</b></div>
+      <button id="btnHudLobby" class="btn-ghost small" type="button">← В лобби (L)</button>
+    </div>
+    <div id="hudRacers" class="hud-racers"></div>
+  </section>
+
+  <!-- Подиум после задержания -->
+  <section id="finishOverlay" class="finish-overlay hidden">
+    <div class="finish-card">
+      <div class="finish-stamp">ОПЕРАЦИЯ ЗАВЕРШЕНА</div>
+      <h2 id="winTitle" class="win-title">ПОБЕДИТЕЛЬ: АЛЬФА</h2>
+      <div id="winMeta" class="win-meta"></div>
+
+      <div id="mvpBox" class="mvp-box hidden">
+        <span class="mvp-crown">⭐ MVP-АГЕНТ</span>
+        <span id="mvpName" class="mvp-name"></span>
+        <span id="mvpStats" class="mvp-stats"></span>
+      </div>
+
+      <div id="podiumList" class="podium-list"></div>
+
+      <div class="finish-actions">
+        <button id="btnRematch" class="btn-primary" type="button">🔄 РЕВАНШ (ПРОБЕЛ)</button>
+        <button id="btnBackLobby" class="btn-sec" type="button">📋 В ЛОББИ (L)</button>
+      </div>
+    </div>
+  </section>
+
+  <script src="vendor/qrcode.js"></script>
+  <script src="vendor/peerjs.min.js"></script>
+  <script type="module" src="js/host.js"></script>
+</body>
+</html>

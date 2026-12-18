@@ -1,0 +1,385 @@
+// Пульт на телефоне: PeerJS WebRTC клиент + огромная кнопка «ГАЗ! ЖМИ!»
+import { PEER_PREFIX, PEER_OPTS, SQUADS, cleanRoom } from './shared.js';
+
+const $ = (s) => document.querySelector(s);
+const qs = new URLSearchParams(location.search);
+
+let room = cleanRoom(qs.get('room'));
+let cid = localStorage.getItem('fsbc-cid');
+if (!cid) {
+  cid = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+  localStorage.setItem('fsbc-cid', cid);
+}
+
+let savedName = localStorage.getItem('fsbc-name') || '';
+$('#nameInput').value = savedName;
+if (room) {
+  $('#roomInput').value = room;
+  $('#roomInputWrap').classList.add('hidden');
+  $('#roomBadge').textContent = 'КОМНАТА ' + room;
+} else {
+  $('#roomBadge').textContent = 'ВВЕДИ КОД КОМНАТЫ';
+}
+
+let peer = null;
+let conn = null;
+let connected = false;
+let joined = false;
+let retryTimer = 0;
+let lobbyInfo = {
+  mode: 'team',
+  teamCount: 4,
+  squads: SQUADS.map((s) => ({ id: s.id, name: s.name, color: s.color, count: 0 })),
+};
+let selectedSquad = null; // null = авто
+let myState = {
+  name: savedName || 'Агент 007',
+  color: '#38bdf8',
+  squadId: 0,
+  phase: 'lobby',
+  localTaps: 0,
+  localTapTimes: [],
+};
+
+const vib = (pattern) => {
+  try {
+    if (navigator.vibrate) navigator.vibrate(pattern);
+  } catch (_) {}
+};
+
+function setConnPill(state, text) {
+  const el = $('#connPill');
+  el.className = 'conn-pill ' + state;
+  el.textContent = text;
+}
+
+function showScreen(id) {
+  ['screenJoin', 'screenWait', 'screenRace', 'screenFinish'].forEach((sid) => {
+    $('#' + sid).classList.toggle('hidden', sid !== id);
+  });
+}
+
+function renderSquadPicker(container, currentSquad, onPick) {
+  if (lobbyInfo.mode !== 'team') {
+    container.innerHTML = '';
+    return;
+  }
+  const squads = lobbyInfo.squads || SQUADS.slice(0, lobbyInfo.teamCount || 4);
+  let html = `
+    <button type="button" class="sq-btn ${currentSquad === null ? 'active' : ''}" data-sq="auto" style="--accent:#94a3b8">
+      <span class="sq-title">Авто</span>
+      <span class="sq-sub">в меньший отряд</span>
+    </button>`;
+  for (const s of squads) {
+    html += `
+      <button type="button" class="sq-btn ${currentSquad === s.id ? 'active' : ''}" data-sq="${s.id}" style="--accent:${s.color}">
+        <span class="sq-title">${s.name}</span>
+        <span class="sq-sub">${s.count || 0} чел.</span>
+      </button>`;
+  }
+  container.innerHTML = html;
+  container.querySelectorAll('.sq-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const val = btn.dataset.sq === 'auto' ? null : Number(btn.dataset.sq);
+      onPick(val);
+    });
+  });
+}
+
+function syncJoinUI() {
+  const isTeam = lobbyInfo.mode === 'team';
+  $('#squadPickerWrap').classList.toggle('hidden', !isTeam);
+  $('#modeTag').textContent = isTeam ? 'Режим: Команды ФСБ' : 'Режим: Каждый за себя';
+  renderSquadPicker($('#squadPicker'), selectedSquad, (val) => {
+    selectedSquad = val;
+    syncJoinUI();
+  });
+}
+
+function syncWaitUI() {
+  const isTeam = lobbyInfo.mode === 'team';
+  $('#waitSquadWrap').classList.toggle('hidden', !isTeam);
+  if (isTeam) {
+    renderSquadPicker($('#waitSquadPicker'), myState.squadId, (val) => {
+      if (val === null) return;
+      myState.squadId = val;
+      send({ t: 'squad', squadId: val });
+      syncWaitUI();
+    });
+  }
+}
+
+function send(msg) {
+  if (conn && conn.open) {
+    try { conn.send(msg); } catch (_) {}
+  }
+}
+
+function connectPeer() {
+  if (!room) return;
+  if (typeof Peer === 'undefined') {
+    setConnPill('bad', 'Нет сети');
+    return;
+  }
+  setConnPill('wait', 'Подключение…');
+  if (peer && !peer.destroyed) {
+    if (peer.disconnected) {
+      try { peer.reconnect(); } catch (_) {}
+    } else {
+      openConn();
+    }
+    return;
+  }
+  peer = new Peer(PEER_OPTS);
+  peer.on('open', () => openConn());
+  peer.on('disconnected', () => {
+    setTimeout(() => {
+      try { if (peer && !peer.destroyed && peer.disconnected) peer.reconnect(); } catch (_) {}
+    }, 1200);
+  });
+  peer.on('error', (err) => {
+    console.warn('peer client error:', err.type);
+    if (err.type === 'peer-unavailable') {
+      setConnPill('bad', 'Комната не найдена');
+    } else {
+      setConnPill('bad', 'Переподключение…');
+    }
+    scheduleRetry(2200);
+  });
+}
+
+function scheduleRetry(ms) {
+  clearTimeout(retryTimer);
+  retryTimer = setTimeout(() => {
+    if (!connected) connectPeer();
+  }, ms);
+}
+
+function openConn() {
+  if (conn) { try { conn.close(); } catch (_) {} }
+  const c = (conn = peer.connect(PEER_PREFIX + room, { serialization: 'json', reliable: false }));
+  const to = setTimeout(() => {
+    if (c.open) return;
+    setConnPill('bad', 'Нет ответа проектора');
+    try { c.close(); } catch (_) {}
+    if (conn === c) scheduleRetry(1000);
+  }, 8000);
+
+  c.on('open', () => {
+    clearTimeout(to);
+    connected = true;
+    setConnPill('ok', 'На связи • ' + room);
+    if (joined) {
+      c.send({ t: 'hello', cid, name: myState.name, squadId: myState.squadId });
+    } else {
+      c.send({ t: 'peek', cid });
+    }
+  });
+  c.on('data', onMessage);
+  c.on('close', () => {
+    if (conn !== c) return;
+    connected = false;
+    setConnPill('bad', 'Связь потеряна…');
+    scheduleRetry(1200);
+  });
+  c.on('error', () => {
+    if (conn !== c) return;
+    connected = false;
+    setConnPill('bad', 'Ошибка связи…');
+    scheduleRetry(1500);
+  });
+}
+
+function onMessage(m) {
+  if (!m || !m.t) return;
+
+  if (m.t === 'lobby') {
+    lobbyInfo = m;
+    syncJoinUI();
+    if (joined && myState.phase === 'lobby') syncWaitUI();
+    return;
+  }
+
+  if (m.t === 'full') {
+    $('#joinErr').textContent = `В режиме «Каждый за себя» уже максимум (${m.max}) машин!`;
+    joined = false;
+    showScreen('screenJoin');
+    return;
+  }
+
+  if (m.t === 'welcome') {
+    joined = true;
+    lobbyInfo = { mode: m.mode, teamCount: m.teamCount, squads: m.squads };
+    myState.name = m.name;
+    myState.squadId = m.squadId;
+    myState.color = m.color || '#38bdf8';
+    document.documentElement.style.setProperty('--accent', myState.color);
+    $('#waitName').textContent = myState.name;
+    $('#raceAgentName').textContent = myState.name;
+    syncWaitUI();
+    showScreen('screenWait');
+    vib(30);
+    return;
+  }
+
+  if (m.t === 'state') {
+    myState.phase = m.phase;
+    myState.color = m.racerColor || myState.color;
+    myState.squadId = m.squadId ?? myState.squadId;
+    document.documentElement.style.setProperty('--accent', myState.color);
+
+    if (!joined) return;
+
+    if (m.phase === 'lobby') {
+      myState.localTaps = 0;
+      $('#waitSquadLabel').textContent = m.racerName;
+      syncWaitUI();
+      showScreen('screenWait');
+      return;
+    }
+
+    if (m.phase === 'countdown' || m.phase === 'racing' || m.phase === 'arrest') {
+      showScreen('screenRace');
+      $('#raceSquadName').textContent = m.racerName;
+      $('#statSpeed').textContent = `${m.speedKmh}`;
+      $('#statCps').textContent = `${Math.max(m.cps, getLocalCps())}`;
+      $('#statPlace').textContent = `${m.place} / ${m.totalRacers}`;
+      $('#turboFill').style.width = `${Math.round((m.inTurbo ? 1 : m.turboCharge) * 100)}%`;
+      $('#turboLabel').textContent = m.inTurbo ? '⚡ ТУРБО АКТИВНО!' : `ТУРБО ${Math.round(m.turboCharge * 100)}%`;
+      document.body.classList.toggle('in-turbo', !!m.inTurbo);
+
+      const gasBtn = $('#gasBtn');
+      if (m.phase === 'countdown') {
+        gasBtn.classList.add('locked');
+        $('#gasMain').textContent = m.countdown || '3';
+        $('#gasSub').textContent = 'ПРИГОТОВЬСЯ!';
+      } else if (m.phase === 'arrest') {
+        gasBtn.classList.add('locked');
+        $('#gasMain').textContent = 'ЗАДЕРЖАН!';
+        $('#gasSub').textContent = 'ПЕРЕХВАТ ЗАВЕРШЁН';
+      } else {
+        gasBtn.classList.remove('locked');
+        $('#gasMain').textContent = m.inTurbo ? '⚡ ТУРБО!' : 'ГАЗ! ЖМИ!';
+        $('#gasSub').textContent = `ТАПАЙ БЫСТРЕЕ • ${m.remainingMeters} м до цели`;
+      }
+      return;
+    }
+
+    if (m.phase === 'finished') {
+      document.body.classList.remove('in-turbo');
+      showScreen('screenFinish');
+      $('#finBadge').textContent = m.isWinner ? '🏆 ПОБЕДА!' : `МЕСТО #${m.place}`;
+      $('#finTitle').textContent = m.isWinner
+        ? 'ПРЕСТУПНИК ЗАДЕРЖАН!'
+        : `Победил: ${m.winnerName}`;
+      $('#finTaps').textContent = String(m.myTaps || myState.localTaps);
+      $('#finMvp').classList.toggle('hidden', !m.isMvp);
+      if (m.isWinner) vib([80, 40, 80, 40, 200]);
+    }
+  }
+}
+
+function getLocalCps() {
+  const now = performance.now();
+  while (myState.localTapTimes.length && now - myState.localTapTimes[0] > 1000) {
+    myState.localTapTimes.shift();
+  }
+  return myState.localTapTimes.length;
+}
+
+// ---------- Подключение ----------
+$('#joinForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  $('#joinErr').textContent = '';
+
+  if (!room) {
+    const entered = cleanRoom($('#roomInput').value);
+    if (entered.length < 3) {
+      $('#joinErr').textContent = 'Введи код комнаты с экрана проектора';
+      return;
+    }
+    room = entered;
+    $('#roomBadge').textContent = 'КОМНАТА ' + room;
+    connectPeer();
+  }
+
+  const name = ($('#nameInput').value || '').trim().slice(0, 18) || 'Агент 007';
+  localStorage.setItem('fsbc-name', name);
+  myState.name = name;
+  joined = true;
+
+  if (connected) {
+    send({ t: 'hello', cid, name, squadId: selectedSquad });
+  } else {
+    connectPeer();
+  }
+  // Показываем экран ожидания сразу (как только придёт welcome — обновится)
+  $('#waitName').textContent = name;
+  showScreen('screenWait');
+});
+
+// ---------- Кнопка ГАЗ! ЖМИ! (без двойного срабатывания на мобильных) ----------
+const gasBtn = $('#gasBtn');
+const fxLayer = $('#tapFx');
+
+function spawnRipple(clientX, clientY) {
+  const rect = gasBtn.getBoundingClientRect();
+  const x = clientX ? clientX - rect.left : rect.width / 2;
+  const y = clientY ? clientY - rect.top : rect.height / 2;
+
+  const rip = document.createElement('span');
+  rip.className = 'tap-ripple';
+  rip.style.left = x + 'px';
+  rip.style.top = y + 'px';
+  fxLayer.appendChild(rip);
+  setTimeout(() => rip.remove(), 420);
+
+  const pop = document.createElement('span');
+  pop.className = 'tap-pop';
+  pop.textContent = document.body.classList.contains('in-turbo') ? '⚡+1' : '+1';
+  pop.style.left = x + (Math.random() - 0.5) * 34 + 'px';
+  pop.style.top = y - 10 + 'px';
+  fxLayer.appendChild(pop);
+  setTimeout(() => pop.remove(), 500);
+}
+
+gasBtn.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  if (myState.phase !== 'racing' && !qs.has('preview')) return;
+
+  const now = performance.now();
+  myState.localTaps++;
+  myState.localTapTimes.push(now);
+  $('#statCps').textContent = String(getLocalCps());
+
+  gasBtn.classList.add('pressed');
+  setTimeout(() => gasBtn.classList.remove('pressed'), 85);
+
+  spawnRipple(e.clientX, e.clientY);
+  vib(15);
+  send({ t: 'tap', n: 1 });
+});
+
+// Превью-режим ?preview=race для быстрой проверки UI пульта
+if (qs.get('preview') === 'race') {
+  joined = true;
+  myState.phase = 'racing';
+  myState.name = 'Агент 007';
+  $('#raceAgentName').textContent = 'Агент 007';
+  $('#raceSquadName').textContent = 'АЛЬФА';
+  $('#statSpeed').textContent = '194';
+  $('#statCps').textContent = '8';
+  $('#statPlace').textContent = '1 / 4';
+  $('#turboFill').style.width = '78%';
+  $('#turboLabel').textContent = 'ТУРБО 78%';
+  $('#gasMain').textContent = 'ГАЗ! ЖМИ!';
+  $('#gasSub').textContent = 'ТАПАЙ БЫСТРЕЕ • 142 м до цели';
+  setConnPill('ok', 'На связи • DEMO');
+  showScreen('screenRace');
+} else {
+  syncJoinUI();
+  showScreen('screenJoin');
+  if (room) connectPeer();
+}
+
+window.__ctrl = { getState: () => myState, showScreen };

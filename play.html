@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Пульт агента — Операция «Перехват»</title>
+  <link rel="stylesheet" href="fonts/fonts.css" />
+  <link rel="stylesheet" href="css/play.css" />
+</head>
+<body>
+  <header class="p-header">
+    <div class="p-brand">
+      <span class="dot r"></span>
+      <span class="dot b"></span>
+      <span class="p-title">ФСБ • ПЕРЕХВАТ</span>
+    </div>
+    <div id="connPill" class="conn-pill wait">Подключение…</div>
+  </header>
+
+  <!-- Экран 1: Вход -->
+  <main id="screenJoin" class="screen">
+    <div class="card join-card">
+      <div id="roomBadge" class="room-tag">КОМНАТА ----</div>
+      <h1 class="join-h1">ПОДКЛЮЧЕНИЕ К ПОГОНЕ</h1>
+      <div id="modeTag" class="mode-tag">Режим: Команды ФСБ</div>
+
+      <form id="joinForm" class="join-form">
+        <div id="roomInputWrap" class="field">
+          <label for="roomInput">КОД КОМНАТЫ С ПРОЕКТОРА</label>
+          <input id="roomInput" type="text" maxlength="6" autocomplete="off" placeholder="Например: K7M2" />
+        </div>
+
+        <div class="field">
+          <label for="nameInput">ТВОЙ ПОЗЫВНОЙ / ИМЯ</label>
+          <input id="nameInput" type="text" maxlength="18" autocomplete="off" placeholder="Агент 007" />
+        </div>
+
+        <div id="squadPickerWrap" class="field">
+          <label>ВЫБЕРИ ОТРЯД</label>
+          <div id="squadPicker" class="sq-grid"></div>
+        </div>
+
+        <div id="joinErr" class="err-msg"></div>
+        <button type="submit" class="btn-join">🚨 ПОДКЛЮЧИТЬСЯ</button>
+      </form>
+    </div>
+  </main>
+
+  <!-- Экран 2: Ожидание старта -->
+  <main id="screenWait" class="screen hidden">
+    <div class="card wait-card">
+      <div class="pulse-ring"></div>
+      <div class="wait-badge">ВЫ В ЭКИПАЖЕ</div>
+      <h2 id="waitName" class="wait-name">Агент 007</h2>
+      <div id="waitSquadLabel" class="wait-squad">АЛЬФА</div>
+      <p class="wait-hint">Смотри на экран проектора — скоро старт погони!<br />Приготовь палец к кнопке «ГАЗ!»</p>
+
+      <div id="waitSquadWrap" class="wait-switch">
+        <div class="switch-lbl">Сменить отряд до старта:</div>
+        <div id="waitSquadPicker" class="sq-grid compact"></div>
+      </div>
+    </div>
+  </main>
+
+  <!-- Экран 3: Погоня — огромная кнопка ГАЗ! -->
+  <main id="screenRace" class="screen race-screen hidden">
+    <div class="race-top">
+      <div class="agent-row">
+        <span id="raceAgentName" class="agent-name">Агент 007</span>
+        <span id="raceSquadName" class="agent-squad">АЛЬФА</span>
+      </div>
+
+      <div class="stats-row">
+        <div class="stat-box">
+          <span class="stat-lbl">СКОРОСТЬ</span>
+          <span class="stat-val"><b id="statSpeed">0</b> <small>км/ч</small></span>
+        </div>
+        <div class="stat-box">
+          <span class="stat-lbl">ТЕМП</span>
+          <span class="stat-val"><b id="statCps">0</b> <small>тап/с</small></span>
+        </div>
+        <div class="stat-box">
+          <span class="stat-lbl">МЕСТО</span>
+          <span class="stat-val"><b id="statPlace">1 / 4</b></span>
+        </div>
+      </div>
+
+      <div class="turbo-wrap">
+        <div class="turbo-bar">
+          <div id="turboFill" class="turbo-fill" style="width: 0%"></div>
+        </div>
+        <div id="turboLabel" class="turbo-lbl">ТУРБО 0%</div>
+      </div>
+    </div>
+
+    <button id="gasBtn" class="gas-btn" type="button">
+      <div id="tapFx" class="tap-fx"></div>
+      <span id="gasMain" class="gas-main">ГАЗ! ЖМИ!</span>
+      <span id="gasSub" class="gas-sub">ТАПАЙ БЫСТРЕЕ!</span>
+    </button>
+  </main>
+
+  <!-- Экран 4: Финиш -->
+  <main id="screenFinish" class="screen hidden">
+    <div class="card finish-card">
+      <div id="finBadge" class="fin-badge">🏆 ПОБЕДА!</div>
+      <h2 id="finTitle" class="fin-title">ПРЕСТУПНИК ЗАДЕРЖАН!</h2>
+      <div id="finMvp" class="fin-mvp hidden">⭐ ТЫ — MVP-АГЕНТ РАУНДА!</div>
+      <div class="fin-stat">
+        <span>Твоих нажатий за погоню</span>
+        <b id="finTaps">0</b>
+      </div>
+      <p class="wait-hint">Жди реванш на экране проектора — подключаться заново не нужно!</p>
+    </div>
+  </main>
+
+  <script src="vendor/peerjs.min.js"></script>
+  <script type="module" src="js/controller.js"></script>
+</body>
+</html>
