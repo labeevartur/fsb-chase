@@ -137,7 +137,17 @@ export class ChaseGame {
       peakCps: 0,
     };
     this.players.set(id, p);
-    if (this.phase === 'lobby') this.rebuildRacers();
+    if (this.phase === 'lobby') {
+      this.rebuildRacers();
+    } else if (this.mode === 'team' && !isBot) {
+      const r = this.racers.find((x) => x.squadId === p.squadId);
+      if (r) {
+        r.isAiDriven = false;
+        r.memberCount = [...this.players.values()].filter(
+          (m) => m.squadId === r.squadId && (m.connected || m.isBot)
+        ).length;
+      }
+    }
     this.emit('roster');
     return p;
   }
@@ -284,6 +294,7 @@ export class ChaseGame {
   }
 
   startRace() {
+    if (this.phase !== 'lobby' && this.phase !== 'finished') return;
     // В одиночном режиме, если игроков < 2, добавим пару ботов для зрелищности
     if (this.mode === 'solo' && this.players.size < 2) {
       while (this.players.size < 3) this.addBot();
@@ -412,7 +423,7 @@ export class ChaseGame {
   }
 
   step(dt, now = performance.now()) {
-    const safeDt = Math.min(dt, 0.05);
+    const safeDt = clamp(dt || 0, 0, 0.05);
 
     if (this.phase === 'lobby') {
       this.roadScroll += 85 * safeDt;

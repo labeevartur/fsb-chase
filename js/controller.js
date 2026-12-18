@@ -25,7 +25,9 @@ let peer = null;
 let conn = null;
 let connected = false;
 let joined = false;
+let welcomed = false;
 let retryTimer = 0;
+const DEFAULT_WAIT_HINT = 'Смотри на экран проектора — скоро старт погони!<br />Приготовь палец к кнопке «ГАЗ!»';
 const initialMode = qs.get('mode') === 'solo' ? 'solo' : 'team';
 let lobbyInfo = {
   mode: initialMode,
@@ -60,17 +62,19 @@ function showScreen(id) {
   });
 }
 
-function renderSquadPicker(container, currentSquad, onPick) {
+function renderSquadPicker(container, currentSquad, onPick, allowAuto = true) {
   if (lobbyInfo.mode !== 'team') {
     container.innerHTML = '';
     return;
   }
   const squads = lobbyInfo.squads || SQUADS.slice(0, lobbyInfo.teamCount || 4);
-  let html = `
+  let html = allowAuto
+    ? `
     <button type="button" class="sq-btn ${currentSquad === null ? 'active' : ''}" data-sq="auto" style="--accent:#94a3b8">
       <span class="sq-title">Авто</span>
       <span class="sq-sub">в меньший отряд</span>
-    </button>`;
+    </button>`
+    : '';
   for (const s of squads) {
     html += `
       <button type="button" class="sq-btn ${currentSquad === s.id ? 'active' : ''}" data-sq="${s.id}" style="--accent:${s.color}">
@@ -110,7 +114,7 @@ function syncWaitUI() {
       myState.squadId = val;
       send({ t: 'squad', squadId: val });
       syncWaitUI();
-    });
+    }, false);
   } else {
     $('#waitSquadLabel').textContent = 'Личная машина ФСБ';
   }
@@ -178,6 +182,17 @@ function scheduleRetry(ms) {
   }, ms);
 }
 
+function ensureClientOnline() {
+  if (!room) return;
+  if (!connected || !conn || !conn.open) {
+    scheduleRetry(200);
+  }
+}
+window.addEventListener('online', ensureClientOnline);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') ensureClientOnline();
+});
+
 function openConn() {
   if (!peer || peer.destroyed || !peerReady) {
     connectPeer();
@@ -197,7 +212,7 @@ function openConn() {
     connected = true;
     setConnPill('ok', 'На связи • ' + room);
     if (joined) {
-      c.send({ t: 'hello', cid, name: myState.name, squadId: myState.squadId });
+      c.send({ t: 'hello', cid, name: myState.name, squadId: welcomed ? myState.squadId : selectedSquad });
     } else {
       c.send({ t: 'peek', cid });
     }
@@ -236,6 +251,7 @@ function onMessage(m) {
 
   if (m.t === 'welcome') {
     joined = true;
+    welcomed = true;
     lobbyInfo = { mode: m.mode, teamCount: m.teamCount, squads: m.squads };
     myState.name = m.name;
     myState.squadId = m.squadId;
@@ -244,12 +260,15 @@ function onMessage(m) {
     $('#waitName').textContent = myState.name;
     $('#raceAgentName').textContent = myState.name;
     syncWaitUI();
-    showScreen('screenWait');
+    if (!m.phase || m.phase === 'lobby' || m.inRace === false) {
+      showScreen('screenWait');
+    }
     vib(30);
     return;
   }
 
   if (m.t === 'state') {
+    const prevPhase = myState.phase;
     myState.phase = m.phase;
     myState.color = m.racerColor || myState.color;
     myState.squadId = m.squadId ?? myState.squadId;
@@ -257,15 +276,38 @@ function onMessage(m) {
 
     if (!joined) return;
 
+    const waitHintEl = $('#screenWait .wait-hint');
+
     if (m.phase === 'lobby') {
       myState.localTaps = 0;
-      $('#waitSquadLabel').textContent = m.racerName;
+      myState.localTapTimes = [];
+      document.body.classList.remove('in-turbo');
+      $('#waitSquadLabel').textContent = lobbyInfo.mode === 'team' ? m.racerName : 'Личная машина ФСБ';
+      if (waitHintEl) {
+        waitHintEl.innerHTML = m.inRace === false
+          ? 'В режиме «Каждый за себя» сейчас максимум 8 машин — ожидай освобождения места!'
+          : DEFAULT_WAIT_HINT;
+      }
       syncWaitUI();
       showScreen('screenWait');
       return;
     }
 
     if (m.phase === 'countdown' || m.phase === 'racing' || m.phase === 'arrest') {
+      if (m.phase === 'countdown' && prevPhase !== 'countdown') {
+        myState.localTaps = 0;
+        myState.localTapTimes = [];
+      }
+      if (m.inRace === false) {
+        document.body.classList.remove('in-turbo');
+        $('#waitSquadWrap').classList.add('hidden');
+        $('#waitSquadLabel').textContent = 'Ожидание следующего раунда';
+        if (waitHintEl) {
+          waitHintEl.textContent = 'Погоня уже идёт — ты автоматически выйдешь на старт в следующем раунде!';
+        }
+        showScreen('screenWait');
+        return;
+      }
       showScreen('screenRace');
       $('#raceSquadName').textContent = m.racerName;
       $('#statSpeed').textContent = `${m.speedKmh}`;
@@ -295,13 +337,20 @@ function onMessage(m) {
     if (m.phase === 'finished') {
       document.body.classList.remove('in-turbo');
       showScreen('screenFinish');
+      if (m.inRace === false) {
+        $('#finBadge').textContent = 'РАУНД ЗАВЕРШЁН';
+        $('#finTitle').textContent = `Победил: ${m.winnerName}`;
+        $('#finTaps').textContent = '0';
+        $('#finMvp').classList.add('hidden');
+        return;
+      }
       $('#finBadge').textContent = m.isWinner ? '🏆 ПОБЕДА!' : `МЕСТО #${m.place}`;
       $('#finTitle').textContent = m.isWinner
         ? 'ПРЕСТУПНИК ЗАДЕРЖАН!'
         : `Победил: ${m.winnerName}`;
       $('#finTaps').textContent = String(m.myTaps || myState.localTaps);
       $('#finMvp').classList.toggle('hidden', !m.isMvp);
-      if (m.isWinner) vib([80, 40, 80, 40, 200]);
+      if (m.isWinner && prevPhase !== 'finished') vib([80, 40, 80, 40, 200]);
     }
   }
 }
@@ -313,6 +362,19 @@ function getLocalCps() {
   }
   return myState.localTapTimes.length;
 }
+
+// ---------- Автоподключение при вводе 4-значного кода комнаты вручную ----------
+$('#roomInput').addEventListener('input', (e) => {
+  const val = cleanRoom(e.target.value);
+  if (e.target.value !== val) e.target.value = val;
+  if (val.length >= 4 && val !== room) {
+    room = val;
+    connected = false;
+    $('#roomBadge').textContent = 'КОМНАТА ' + room;
+    $('#joinErr').textContent = '';
+    connectPeer();
+  }
+});
 
 // ---------- Подключение ----------
 $('#joinForm').addEventListener('submit', (e) => {
@@ -369,6 +431,9 @@ function spawnRipple(clientX, clientY) {
   fxLayer.appendChild(pop);
   setTimeout(() => pop.remove(), 500);
 }
+
+gasBtn.addEventListener('contextmenu', (e) => e.preventDefault());
+gasBtn.addEventListener('dblclick', (e) => e.preventDefault());
 
 gasBtn.addEventListener('pointerdown', (e) => {
   e.preventDefault();

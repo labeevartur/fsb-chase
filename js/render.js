@@ -94,6 +94,13 @@ export class ChaseRenderer {
     this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
   }
 
+  resetFx() {
+    this.particles.length = 0;
+    if (this._pendingFx) this._pendingFx.length = 0;
+    this.shake = 0;
+    this.arrestFlash = 0;
+  }
+
   addShake(amount) {
     this.shake = Math.min(18, Math.max(this.shake, amount));
   }
@@ -195,7 +202,10 @@ export class ChaseRenderer {
   }
 
   render(game, dt) {
-    const safeDt = Math.min(dt, 0.05);
+    const safeDt = clamp(dt || 0, 0, 0.05);
+    if (this.particles.length > 400) {
+      this.particles.splice(0, this.particles.length - 400);
+    }
     this.time += safeDt;
     const ctx = this.ctx;
     const W = this.w;
@@ -924,7 +934,8 @@ export class ChaseRenderer {
     ctx.save();
     const badgeFont = laneCount > 5 ? 11 : 13;
     ctx.font = `800 ${badgeFont}px Unbounded, sans-serif`;
-    const label = r.inTurbo || r.turboTimer > 0 ? `⚡ ${r.name}` : r.name;
+    const shortName = r.name.length > 14 ? r.name.slice(0, 13) + '…' : r.name;
+    const label = r.inTurbo || r.turboTimer > 0 ? `⚡ ${shortName}` : shortName;
     const tw = ctx.measureText(label).width;
     const bw = tw + 18;
     const bh = laneCount > 5 ? 20 : 24;

@@ -132,7 +132,31 @@ function showRoom() {
   history.replaceState(null, '', u);
 }
 
+let peerRetryTimer = 0;
+let peerReconnectTries = 0;
+
+function scheduleHostReconnect(ms, hard = false) {
+  clearTimeout(peerRetryTimer);
+  peerRetryTimer = setTimeout(() => {
+    if (!peer || peer.destroyed || hard || peerReconnectTries >= 2) {
+      peerReconnectTries = 0;
+      startPeer();
+      return;
+    }
+    if (peer.disconnected) {
+      peerReconnectTries++;
+      try {
+        peer.reconnect();
+      } catch (_) {
+        peerReconnectTries = 0;
+        startPeer();
+      }
+    }
+  }, ms);
+}
+
 function startPeer() {
+  clearTimeout(peerRetryTimer);
   showRoom();
   if (typeof Peer === 'undefined') {
     setNet('bad', 'Офлайн — можно играть с ботами');
@@ -141,34 +165,53 @@ function startPeer() {
   setNet('wait', 'Подключение…');
   try { if (peer) peer.destroy(); } catch (_) {}
 
-  peer = new Peer(PEER_PREFIX + room, PEER_OPTS);
-  peer.on('open', () => {
+  const p = (peer = new Peer(PEER_PREFIX + room, PEER_OPTS));
+  p.on('open', () => {
+    if (peer !== p) return;
+    peerReconnectTries = 0;
     setNet('ok', 'Готов к подключению');
   });
-  peer.on('connection', (c) => handleConn(c));
-  peer.on('disconnected', () => {
-    setNet('wait', 'Переподключение…');
-    setTimeout(() => {
-      try { if (peer && !peer.destroyed) peer.reconnect(); } catch (_) {}
-    }, 1500);
+  p.on('connection', (c) => {
+    if (peer !== p) return;
+    handleConn(c);
   });
-  peer.on('error', (err) => {
+  p.on('disconnected', () => {
+    if (peer !== p) return;
+    setNet('wait', 'Переподключение…');
+    scheduleHostReconnect(1500, false);
+  });
+  p.on('close', () => {
+    if (peer !== p) return;
+    setNet('bad', 'Переподключение…');
+    scheduleHostReconnect(2500, true);
+  });
+  p.on('error', (err) => {
+    if (peer !== p) return;
     console.warn('peer host error:', err.type, err.message);
     if (err.type === 'unavailable-id') {
       room = makeRoomCode(4);
       startPeer();
     } else if (['network', 'server-error', 'socket-error', 'socket-closed'].includes(err.type)) {
-      setNet('bad', 'Офлайн — можно играть с ботами');
-      setTimeout(() => {
-        if (peer && peer.disconnected && !peer.destroyed) {
-          try { peer.reconnect(); } catch (_) { startPeer(); }
-        }
-      }, 3500);
+      setNet('bad', 'Нет связи — переподключаемся…');
+      scheduleHostReconnect(3000, true);
     } else {
       setNet('bad', 'Офлайн — можно играть с ботами');
     }
   });
 }
+
+function ensureHostOnline() {
+  if (typeof Peer === 'undefined') return;
+  if (!peer || peer.destroyed) {
+    startPeer();
+  } else if (peer.disconnected) {
+    scheduleHostReconnect(250, false);
+  }
+}
+window.addEventListener('online', ensureHostOnline);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') ensureHostOnline();
+});
 
 function lobbyPayload() {
   const counts = game.getSquadCounts();
@@ -195,7 +238,13 @@ function sendConn(c, msg) {
 
 function broadcastLobby() {
   const payload = lobbyPayload();
-  for (const c of peekConns) sendConn(c, payload);
+  for (const c of [...peekConns]) {
+    if (!c || c._open === false && c.peerConnection && ['closed', 'failed'].includes(c.peerConnection.connectionState)) {
+      peekConns.delete(c);
+      continue;
+    }
+    sendConn(c, payload);
+  }
   for (const c of conns.values()) sendConn(c, payload);
 }
 
@@ -210,6 +259,7 @@ function stateForPlayer(p) {
     t: 'state',
     phase: game.phase,
     mode: game.mode,
+    inRace: !!r,
     countdown: game.countdownText,
     speedKmh: r ? Math.round(r.speed * 6.8) : 0,
     cps: p.cps,
@@ -233,9 +283,20 @@ function stateForPlayer(p) {
 }
 
 function broadcastState() {
-  for (const [pid, c] of conns.entries()) {
+  for (const [pid, c] of [...conns.entries()]) {
     const p = game.players.get(pid);
-    if (p) sendConn(c, stateForPlayer(p));
+    if (!p || !c) {
+      conns.delete(pid);
+      continue;
+    }
+    if (!c.open && c.peerConnection && ['closed', 'failed'].includes(c.peerConnection.connectionState)) {
+      conns.delete(pid);
+      p.connected = false;
+      p.lostAt = p.lostAt || performance.now();
+      rosterDirty = true;
+      continue;
+    }
+    sendConn(c, stateForPlayer(p));
   }
 }
 
@@ -275,6 +336,7 @@ function handleConn(c) {
         name: p.name,
         squadId: p.squadId,
         color: r ? r.color : p.color,
+        inRace: !!r,
       });
       sendConn(c, stateForPlayer(p));
       return;
@@ -322,6 +384,7 @@ setInterval(() => {
 
 // ---------- Интерфейс проектора ----------
 function onPhaseChange(phase) {
+  if (phase === 'countdown' || phase === 'lobby') renderer.resetFx();
   document.body.dataset.phase = phase;
   $('#lobbyOverlay').classList.toggle('hidden', phase !== 'lobby');
   $('#raceHud').classList.toggle('hidden', phase === 'lobby');
@@ -417,7 +480,7 @@ function renderRoster() {
             <div class="solo-pill" style="--accent:${m.color}">
               <span class="solo-num">#${i + 1}</span>
               <span class="solo-name">${escapeHtml(m.name)}</span>
-              ${m.isBot ? '<span class="solo-tag">ИИ</span>' : '<span class="solo-tag live">QR</span>'}
+              ${i >= 8 ? '<span class="solo-tag">ОЖИДАНИЕ</span>' : m.isBot ? '<span class="solo-tag">ИИ</span>' : '<span class="solo-tag live">QR</span>'}
             </div>`
           )
           .join('') +
@@ -562,7 +625,8 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyF') { toggleFullscreen(); return; }
   if (e.code === 'KeyM') { toggleMute(); return; }
   if (e.code === 'KeyB' && game.phase === 'lobby') { sfx.unlock(); game.addBot(); return; }
-  if (e.code === 'KeyL' && game.phase !== 'lobby') { game.toLobby(); return; }
+  if (e.code === 'Escape' && game.phase !== 'lobby') { game.toLobby(); return; }
+  if (e.code === 'KeyL' && game.phase === 'finished') { game.toLobby(); return; }
 
   if (e.code === 'Space' && (game.phase === 'lobby' || game.phase === 'finished')) {
     e.preventDefault();
@@ -585,7 +649,7 @@ let lastT = performance.now();
 let lastHudT = 0;
 
 function frame(now) {
-  const dt = (now - lastT) / 1000;
+  const dt = Math.min(Math.max((now - lastT) / 1000, 0), 0.05);
   lastT = now;
 
   game.step(dt, now);
