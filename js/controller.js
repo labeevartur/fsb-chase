@@ -26,8 +26,9 @@ let conn = null;
 let connected = false;
 let joined = false;
 let retryTimer = 0;
+const initialMode = qs.get('mode') === 'solo' ? 'solo' : 'team';
 let lobbyInfo = {
-  mode: 'team',
+  mode: initialMode,
   teamCount: 4,
   squads: SQUADS.map((s) => ({ id: s.id, name: s.name, color: s.color, count: 0 })),
 };
@@ -89,7 +90,9 @@ function renderSquadPicker(container, currentSquad, onPick) {
 function syncJoinUI() {
   const isTeam = lobbyInfo.mode === 'team';
   $('#squadPickerWrap').classList.toggle('hidden', !isTeam);
-  $('#modeTag').textContent = isTeam ? 'Режим: Команды ФСБ' : 'Режим: Каждый за себя';
+  $('#modeTag').textContent = isTeam
+    ? 'Режим: Команды ФСБ'
+    : 'Режим: Каждый за себя • личная машина ФСБ';
   renderSquadPicker($('#squadPicker'), selectedSquad, (val) => {
     selectedSquad = val;
     syncJoinUI();
@@ -100,12 +103,16 @@ function syncWaitUI() {
   const isTeam = lobbyInfo.mode === 'team';
   $('#waitSquadWrap').classList.toggle('hidden', !isTeam);
   if (isTeam) {
+    const sq = SQUADS[myState.squadId] || SQUADS[0];
+    if (sq) $('#waitSquadLabel').textContent = sq.name;
     renderSquadPicker($('#waitSquadPicker'), myState.squadId, (val) => {
       if (val === null) return;
       myState.squadId = val;
       send({ t: 'squad', squadId: val });
       syncWaitUI();
     });
+  } else {
+    $('#waitSquadLabel').textContent = 'Личная машина ФСБ';
   }
 }
 

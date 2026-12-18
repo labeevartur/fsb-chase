@@ -23,6 +23,13 @@ let rosterDirty = true;
 const game = new ChaseGame((type, e) => {
   switch (type) {
     case 'config':
+      rosterDirty = false;
+      hudDirty = true;
+      showRoom();
+      renderRoster();
+      broadcastLobby();
+      broadcastState();
+      break;
     case 'roster':
       rosterDirty = false;
       hudDirty = true;
@@ -75,8 +82,9 @@ window.__renderer = renderer;
 
 // ---------- QR-код и PeerJS ----------
 function playUrl() {
-  const base = location.origin + location.pathname.replace(/index\.html?$/, '');
-  return base + 'play.html?room=' + room;
+  let base = location.origin + location.pathname.replace(/index\.html?$/, '');
+  if (!base.endsWith('/')) base += '/';
+  return base + 'play.html?room=' + room + '&mode=' + game.mode;
 }
 
 function drawQR(canvas, text) {
