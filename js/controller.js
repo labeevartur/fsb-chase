@@ -122,6 +122,14 @@ function send(msg) {
   }
 }
 
+let peerReady = false;
+
+function resetPeer() {
+  peerReady = false;
+  if (conn) { try { conn.close(); } catch (_) {} conn = null; }
+  if (peer) { try { peer.destroy(); } catch (_) {} peer = null; }
+}
+
 function connectPeer() {
   if (!room) return;
   if (typeof Peer === 'undefined') {
@@ -129,29 +137,37 @@ function connectPeer() {
     return;
   }
   setConnPill('wait', 'Подключение…');
-  if (peer && !peer.destroyed) {
-    if (peer.disconnected) {
-      try { peer.reconnect(); } catch (_) {}
-    } else {
-      openConn();
-    }
+  if (peer && !peer.destroyed && peerReady && !peer.disconnected) {
+    openConn();
     return;
   }
-  peer = new Peer(PEER_OPTS);
-  peer.on('open', () => openConn());
-  peer.on('disconnected', () => {
-    setTimeout(() => {
-      try { if (peer && !peer.destroyed && peer.disconnected) peer.reconnect(); } catch (_) {}
-    }, 1200);
+  resetPeer();
+  const p = (peer = new Peer(PEER_OPTS));
+  p.on('open', () => {
+    if (peer !== p) return;
+    peerReady = true;
+    openConn();
   });
-  peer.on('error', (err) => {
-    console.warn('peer client error:', err.type);
+  p.on('disconnected', () => {
+    if (peer !== p) return;
+    peerReady = false;
+    if (!connected) scheduleRetry(1800);
+  });
+  p.on('error', (err) => {
+    if (peer !== p) return;
+    console.warn('peer client error:', err.type, err.message);
     if (err.type === 'peer-unavailable') {
       setConnPill('bad', 'Комната не найдена');
+      scheduleRetry(2500);
+    } else if (err.type === 'network' || err.type === 'server-error' || err.type === 'socket-error' || err.type === 'socket-closed') {
+      setConnPill('bad', 'Нет связи с сервером');
+      resetPeer();
+      scheduleRetry(2500);
     } else {
-      setConnPill('bad', 'Переподключение…');
+      setConnPill('bad', 'Переподключение (' + (err.type || 'net') + ')');
+      resetPeer();
+      scheduleRetry(2500);
     }
-    scheduleRetry(2200);
   });
 }
 
@@ -163,8 +179,12 @@ function scheduleRetry(ms) {
 }
 
 function openConn() {
+  if (!peer || peer.destroyed || !peerReady) {
+    connectPeer();
+    return;
+  }
   if (conn) { try { conn.close(); } catch (_) {} }
-  const c = (conn = peer.connect(PEER_PREFIX + room, { serialization: 'json', reliable: false }));
+  const c = (conn = peer.connect(PEER_PREFIX + room, { serialization: 'json', reliable: true }));
   const to = setTimeout(() => {
     if (c.open) return;
     setConnPill('bad', 'Нет ответа проектора');
