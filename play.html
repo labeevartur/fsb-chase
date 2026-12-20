@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Пульт агента — Операция «Перехват»</title>
   <link rel="stylesheet" href="fonts/fonts.css" />
-  <link rel="stylesheet" href="css/play.css?v=8" />
+  <link rel="stylesheet" href="css/play.css?v=9" />
 </head>
 <body>
   <header class="p-header">
@@ -53,6 +53,16 @@
       <div class="wait-badge">ВЫ В ЭКИПАЖЕ</div>
       <h2 id="waitName" class="wait-name">Агент 007</h2>
       <div id="waitSquadLabel" class="wait-squad">АЛЬФА</div>
+
+      <form id="waitNameForm" class="wait-name-form">
+        <label class="wait-name-lbl" for="waitNameInput">ТВОЙ ПОЗЫВНОЙ / ИМЯ</label>
+        <div class="wait-name-row">
+          <input id="waitNameInput" type="text" maxlength="18" autocomplete="off" placeholder="Введи своё имя…" />
+          <button id="waitNameSave" type="submit" class="btn-name-save">Сохранить</button>
+        </div>
+        <div id="waitNameSaved" class="wait-name-saved hidden">Имя обновлено ✓</div>
+      </form>
+
       <p class="wait-hint">Смотри на экран проектора — скоро старт погони!<br />Приготовь палец к кнопке «ГАЗ!»</p>
 
       <div id="waitSquadWrap" class="wait-switch">
@@ -114,6 +124,6 @@
     </div>
   </main>
 
-  <script src="js/controller.bundle.js?v=8"></script>
+  <script src="js/controller.bundle.js?v=9"></script>
 </body>
 </html>

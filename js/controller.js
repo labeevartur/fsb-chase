@@ -31,6 +31,10 @@ let connected = false;
 let joined = false;
 let welcomed = false;
 let lastRehelloAt = 0;
+let lastStateAt = 0;
+let lastRenameAt = 0;
+let nameDirty = false;
+let nameSavedTimer = 0;
 const DEFAULT_WAIT_HINT = 'Смотри на экран проектора — скоро старт погони!<br />Приготовь палец к кнопке «ГАЗ!»';
 const initialMode = qs.get('mode') === 'solo' ? 'solo' : 'team';
 let lobbyInfo = {
@@ -288,7 +292,9 @@ function applyState(m) {
     } else {
       gasBtn.classList.remove('locked');
       $('#gasMain').textContent = m.inTurbo ? '⚡ ТУРБО!' : 'ГАЗ! ЖМИ!';
-      $('#gasSub').textContent = `ТАПАЙ БЫСТРЕЕ • ${m.remainingMeters} м до цели`;
+      $('#gasSub').textContent = typeof m.remainingMeters === 'number'
+        ? `ТАПАЙ БЫСТРЕЕ • ${m.remainingMeters} м до цели`
+        : 'ТАПАЙ БЫСТРЕЕ!';
     }
     return;
   }
@@ -319,7 +325,69 @@ function onMessage(m) {
   if (m.t === 'lobby') {
     lobbyInfo = m;
     syncJoinUI();
-    if (joined && myState.phase === 'lobby') syncWaitUI();
+    if (!joined) return;
+    const phase = m.phase;
+    if (phase === 'countdown' || phase === 'racing' || phase === 'arrest') {
+      // Совместимость со старым файлом проектора: если персональный state не дошёл,
+      // всё равно открываем экран гонки с кнопкой «ГАЗ!» и переподтверждаем игрока.
+      if (Date.now() - lastStateAt > 1200) {
+        const sq = (m.squads && m.squads.find((s) => s.id === myState.squadId))
+          || SQUADS[myState.squadId]
+          || SQUADS[0];
+        const fallbackInRace = m.mode === 'team' ? true : welcomed;
+        applyState({
+          phase,
+          mode: m.mode || lobbyInfo.mode,
+          inRace: fallbackInRace,
+          countdown: phase === 'countdown' ? '…' : '',
+          speedKmh: 0,
+          cps: getLocalCps(),
+          racerCps: 0,
+          turboCharge: 0,
+          inTurbo: false,
+          place: 1,
+          totalRacers: (m.squads && m.squads.length) || m.teamCount || 4,
+          remainingMeters: null,
+          myTaps: myState.localTaps,
+          racerName: m.mode === 'team' && sq ? sq.name : myState.name,
+          racerColor: m.mode === 'team' && sq ? sq.color : myState.color,
+          squadId: myState.squadId,
+          winnerName: '',
+          isWinner: false,
+          isMvp: false,
+        });
+        if (Date.now() - lastRehelloAt > 2000) sendHelloOnce();
+      }
+    } else if (phase === 'lobby') {
+      if (myState.phase !== 'lobby' && Date.now() - lastStateAt > 1200) {
+        const sq = (m.squads && m.squads.find((s) => s.id === myState.squadId)) || SQUADS[myState.squadId];
+        applyState({
+          phase: 'lobby',
+          mode: m.mode || lobbyInfo.mode,
+          inRace: true,
+          racerName: m.mode === 'team' && sq ? sq.name : myState.name,
+          racerColor: m.mode === 'team' && sq ? sq.color : myState.color,
+          squadId: myState.squadId,
+        });
+      } else if (myState.phase === 'lobby') {
+        syncWaitUI();
+      }
+    } else if (phase === 'finished') {
+      if (myState.phase !== 'finished' && Date.now() - lastStateAt > 1200) {
+        applyState({
+          phase: 'finished',
+          mode: m.mode || lobbyInfo.mode,
+          inRace: true,
+          myTaps: myState.localTaps,
+          place: 1,
+          winnerName: 'Гонка завершена',
+          isWinner: false,
+          isMvp: false,
+        });
+      }
+    } else if (myState.phase === 'lobby') {
+      syncWaitUI();
+    }
     return;
   }
 
@@ -335,12 +403,16 @@ function onMessage(m) {
     joined = true;
     welcomed = true;
     lobbyInfo = { mode: m.mode, teamCount: m.teamCount, squads: m.squads };
-    myState.name = m.name;
+    if (Date.now() - lastRenameAt > 1200 && !nameDirty) {
+      myState.name = m.name;
+      $('#waitName').textContent = myState.name;
+      $('#raceAgentName').textContent = myState.name;
+      const wi = $('#waitNameInput');
+      if (wi && document.activeElement !== wi) wi.value = myState.name;
+    }
     myState.squadId = m.squadId;
     myState.color = m.color || '#38bdf8';
     document.documentElement.style.setProperty('--accent', myState.color);
-    $('#waitName').textContent = myState.name;
-    $('#raceAgentName').textContent = myState.name;
     syncWaitUI();
     const activePhase = m.phase === 'countdown' || m.phase === 'racing' || m.phase === 'arrest';
     const alreadyActive = myState.phase === 'countdown' || myState.phase === 'racing' || myState.phase === 'arrest';
@@ -354,11 +426,13 @@ function onMessage(m) {
   }
 
   if (m.t === 'state') {
+    lastStateAt = Date.now();
     applyState(m);
     return;
   }
 
   if (m.t === 'snap') {
+    lastStateAt = Date.now();
     lobbyInfo = { mode: m.mode, teamCount: m.teamCount, squads: m.squads };
     if (!joined) {
       syncJoinUI();
@@ -460,8 +534,70 @@ $('#joinForm').addEventListener('submit', (e) => {
   }
   // Показываем экран ожидания сразу (как только придёт welcome/snap — обновится)
   $('#waitName').textContent = name;
+  const wi = $('#waitNameInput');
+  if (wi) wi.value = name;
   showScreen('screenWait');
 });
+
+// ---------- Смена позывного / имени на экране ожидания ----------
+function commitWaitName(showFeedback = true) {
+  const input = $('#waitNameInput');
+  if (!input) return;
+  const raw = (input.value || '').trim().slice(0, 18);
+  if (!raw) {
+    input.value = myState.name;
+    nameDirty = false;
+    return;
+  }
+  const changed = raw !== myState.name;
+  myState.name = raw;
+  nameDirty = false;
+  lastRenameAt = Date.now();
+  try { localStorage.setItem('fsbc-name', raw); } catch (_) {}
+  $('#waitName').textContent = raw;
+  $('#raceAgentName').textContent = raw;
+  $('#nameInput').value = raw;
+  input.value = raw;
+
+  if (joined && (changed || showFeedback)) {
+    // Повторный hello обновляет имя и на новом, и на старом файле проектора
+    send({
+      t: 'hello',
+      cid,
+      name: raw,
+      squadId: welcomed ? myState.squadId : selectedSquad,
+      rename: true,
+    });
+  }
+  if (showFeedback) {
+    const badge = $('#waitNameSaved');
+    if (badge) {
+      badge.classList.remove('hidden');
+      clearTimeout(nameSavedTimer);
+      nameSavedTimer = setTimeout(() => badge.classList.add('hidden'), 1800);
+    }
+  }
+}
+
+const waitNameForm = $('#waitNameForm');
+const waitNameInput = $('#waitNameInput');
+if (waitNameInput) {
+  waitNameInput.addEventListener('input', () => {
+    nameDirty = true;
+    const badge = $('#waitNameSaved');
+    if (badge) badge.classList.add('hidden');
+  });
+  waitNameInput.addEventListener('blur', () => {
+    if (nameDirty) commitWaitName(true);
+  });
+}
+if (waitNameForm) {
+  waitNameForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    commitWaitName(true);
+    if (waitNameInput) waitNameInput.blur();
+  });
+}
 
 // ---------- Кнопка ГАЗ! ЖМИ! (батчинг тапов, чтобы не упираться в лимиты брокера) ----------
 const gasBtn = $('#gasBtn');
@@ -562,6 +698,7 @@ if (qs.get('preview') === 'race') {
       $('#nameInput').value = name;
       joined = true;
       $('#waitName').textContent = name;
+      if (waitNameInput) waitNameInput.value = name;
       showScreen('screenWait');
       announce();
     }

@@ -248,6 +248,63 @@ body.in-turbo {
   color: var(--accent);
   margin-bottom: 14px;
 }
+.wait-name-form {
+  margin: 4px 0 14px;
+  text-align: left;
+}
+.wait-name-lbl {
+  display: block;
+  font-family: 'Unbounded', sans-serif;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.wait-name-row {
+  display: flex;
+  gap: 8px;
+}
+.wait-name-row input {
+  flex: 1;
+  min-width: 0;
+  padding: 11px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: rgba(5, 9, 20, 0.85);
+  color: #fff;
+  font-family: 'Manrope', sans-serif;
+  font-size: 16px;
+  font-weight: 700;
+  outline: none;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.wait-name-row input:focus {
+  border-color: var(--accent);
+}
+.btn-name-save {
+  padding: 11px 14px;
+  border: none;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #0ea5e9, #2563eb);
+  color: #fff;
+  font-family: 'Unbounded', sans-serif;
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn-name-save:active {
+  transform: scale(0.97);
+}
+.wait-name-saved {
+  margin-top: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #6ee7b7;
+  text-align: center;
+}
 .wait-hint { font-size: 14px; color: var(--muted); line-height: 1.5; }
 .wait-switch { margin-top: 18px; text-align: left; }
 .switch-lbl { font-size: 12px; color: var(--muted); margin-bottom: 8px; font-weight: 700; }
@@ -486,6 +543,16 @@ body.in-turbo .gas-btn {
       <div class="wait-badge">ВЫ В ЭКИПАЖЕ</div>
       <h2 id="waitName" class="wait-name">Агент 007</h2>
       <div id="waitSquadLabel" class="wait-squad">АЛЬФА</div>
+
+      <form id="waitNameForm" class="wait-name-form">
+        <label class="wait-name-lbl" for="waitNameInput">ТВОЙ ПОЗЫВНОЙ / ИМЯ</label>
+        <div class="wait-name-row">
+          <input id="waitNameInput" type="text" maxlength="18" autocomplete="off" placeholder="Введи своё имя…" />
+          <button id="waitNameSave" type="submit" class="btn-name-save">Сохранить</button>
+        </div>
+        <div id="waitNameSaved" class="wait-name-saved hidden">Имя обновлено ✓</div>
+      </form>
+
       <p class="wait-hint">Смотри на экран проектора — скоро старт погони!<br />Приготовь палец к кнопке «ГАЗ!»</p>
 
       <div id="waitSquadWrap" class="wait-switch">
@@ -1003,6 +1070,10 @@ body.in-turbo .gas-btn {
   var joined = false;
   var welcomed = false;
   var lastRehelloAt = 0;
+  var lastStateAt = 0;
+  var lastRenameAt = 0;
+  var nameDirty = false;
+  var nameSavedTimer = 0;
   var DEFAULT_WAIT_HINT = "\u0421\u043C\u043E\u0442\u0440\u0438 \u043D\u0430 \u044D\u043A\u0440\u0430\u043D \u043F\u0440\u043E\u0435\u043A\u0442\u043E\u0440\u0430 \u2014 \u0441\u043A\u043E\u0440\u043E \u0441\u0442\u0430\u0440\u0442 \u043F\u043E\u0433\u043E\u043D\u0438!<br />\u041F\u0440\u0438\u0433\u043E\u0442\u043E\u0432\u044C \u043F\u0430\u043B\u0435\u0446 \u043A \u043A\u043D\u043E\u043F\u043A\u0435 \xAB\u0413\u0410\u0417!\xBB";
   var initialMode = qs.get("mode") === "solo" ? "solo" : "team";
   var lobbyInfo = {
@@ -1242,7 +1313,7 @@ body.in-turbo .gas-btn {
       } else {
         gasBtn2.classList.remove("locked");
         $("#gasMain").textContent = m.inTurbo ? "\u26A1 \u0422\u0423\u0420\u0411\u041E!" : "\u0413\u0410\u0417! \u0416\u041C\u0418!";
-        $("#gasSub").textContent = `\u0422\u0410\u041F\u0410\u0419 \u0411\u042B\u0421\u0422\u0420\u0415\u0415 \u2022 ${m.remainingMeters} \u043C \u0434\u043E \u0446\u0435\u043B\u0438`;
+        $("#gasSub").textContent = typeof m.remainingMeters === "number" ? `\u0422\u0410\u041F\u0410\u0419 \u0411\u042B\u0421\u0422\u0420\u0415\u0415 \u2022 ${m.remainingMeters} \u043C \u0434\u043E \u0446\u0435\u043B\u0438` : "\u0422\u0410\u041F\u0410\u0419 \u0411\u042B\u0421\u0422\u0420\u0415\u0415!";
       }
       return;
     }
@@ -1268,7 +1339,65 @@ body.in-turbo .gas-btn {
     if (m.t === "lobby") {
       lobbyInfo = m;
       syncJoinUI();
-      if (joined && myState.phase === "lobby") syncWaitUI();
+      if (!joined) return;
+      const phase = m.phase;
+      if (phase === "countdown" || phase === "racing" || phase === "arrest") {
+        if (Date.now() - lastStateAt > 1200) {
+          const sq = m.squads && m.squads.find((s) => s.id === myState.squadId) || SQUADS[myState.squadId] || SQUADS[0];
+          const fallbackInRace = m.mode === "team" ? true : welcomed;
+          applyState({
+            phase,
+            mode: m.mode || lobbyInfo.mode,
+            inRace: fallbackInRace,
+            countdown: phase === "countdown" ? "\u2026" : "",
+            speedKmh: 0,
+            cps: getLocalCps(),
+            racerCps: 0,
+            turboCharge: 0,
+            inTurbo: false,
+            place: 1,
+            totalRacers: m.squads && m.squads.length || m.teamCount || 4,
+            remainingMeters: null,
+            myTaps: myState.localTaps,
+            racerName: m.mode === "team" && sq ? sq.name : myState.name,
+            racerColor: m.mode === "team" && sq ? sq.color : myState.color,
+            squadId: myState.squadId,
+            winnerName: "",
+            isWinner: false,
+            isMvp: false
+          });
+          if (Date.now() - lastRehelloAt > 2e3) sendHelloOnce();
+        }
+      } else if (phase === "lobby") {
+        if (myState.phase !== "lobby" && Date.now() - lastStateAt > 1200) {
+          const sq = m.squads && m.squads.find((s) => s.id === myState.squadId) || SQUADS[myState.squadId];
+          applyState({
+            phase: "lobby",
+            mode: m.mode || lobbyInfo.mode,
+            inRace: true,
+            racerName: m.mode === "team" && sq ? sq.name : myState.name,
+            racerColor: m.mode === "team" && sq ? sq.color : myState.color,
+            squadId: myState.squadId
+          });
+        } else if (myState.phase === "lobby") {
+          syncWaitUI();
+        }
+      } else if (phase === "finished") {
+        if (myState.phase !== "finished" && Date.now() - lastStateAt > 1200) {
+          applyState({
+            phase: "finished",
+            mode: m.mode || lobbyInfo.mode,
+            inRace: true,
+            myTaps: myState.localTaps,
+            place: 1,
+            winnerName: "\u0413\u043E\u043D\u043A\u0430 \u0437\u0430\u0432\u0435\u0440\u0448\u0435\u043D\u0430",
+            isWinner: false,
+            isMvp: false
+          });
+        }
+      } else if (myState.phase === "lobby") {
+        syncWaitUI();
+      }
       return;
     }
     if (m.t === "full") {
@@ -1282,12 +1411,16 @@ body.in-turbo .gas-btn {
       joined = true;
       welcomed = true;
       lobbyInfo = { mode: m.mode, teamCount: m.teamCount, squads: m.squads };
-      myState.name = m.name;
+      if (Date.now() - lastRenameAt > 1200 && !nameDirty) {
+        myState.name = m.name;
+        $("#waitName").textContent = myState.name;
+        $("#raceAgentName").textContent = myState.name;
+        const wi = $("#waitNameInput");
+        if (wi && document.activeElement !== wi) wi.value = myState.name;
+      }
       myState.squadId = m.squadId;
       myState.color = m.color || "#38bdf8";
       document.documentElement.style.setProperty("--accent", myState.color);
-      $("#waitName").textContent = myState.name;
-      $("#raceAgentName").textContent = myState.name;
       syncWaitUI();
       const activePhase = m.phase === "countdown" || m.phase === "racing" || m.phase === "arrest";
       const alreadyActive = myState.phase === "countdown" || myState.phase === "racing" || myState.phase === "arrest";
@@ -1300,10 +1433,12 @@ body.in-turbo .gas-btn {
       return;
     }
     if (m.t === "state") {
+      lastStateAt = Date.now();
       applyState(m);
       return;
     }
     if (m.t === "snap") {
+      lastStateAt = Date.now();
       lobbyInfo = { mode: m.mode, teamCount: m.teamCount, squads: m.squads };
       if (!joined) {
         syncJoinUI();
@@ -1395,8 +1530,68 @@ body.in-turbo .gas-btn {
       connectPeer();
     }
     $("#waitName").textContent = name;
+    const wi = $("#waitNameInput");
+    if (wi) wi.value = name;
     showScreen("screenWait");
   });
+  function commitWaitName(showFeedback = true) {
+    const input = $("#waitNameInput");
+    if (!input) return;
+    const raw = (input.value || "").trim().slice(0, 18);
+    if (!raw) {
+      input.value = myState.name;
+      nameDirty = false;
+      return;
+    }
+    const changed = raw !== myState.name;
+    myState.name = raw;
+    nameDirty = false;
+    lastRenameAt = Date.now();
+    try {
+      localStorage.setItem("fsbc-name", raw);
+    } catch (_) {
+    }
+    $("#waitName").textContent = raw;
+    $("#raceAgentName").textContent = raw;
+    $("#nameInput").value = raw;
+    input.value = raw;
+    if (joined && (changed || showFeedback)) {
+      send({
+        t: "hello",
+        cid,
+        name: raw,
+        squadId: welcomed ? myState.squadId : selectedSquad,
+        rename: true
+      });
+    }
+    if (showFeedback) {
+      const badge = $("#waitNameSaved");
+      if (badge) {
+        badge.classList.remove("hidden");
+        clearTimeout(nameSavedTimer);
+        nameSavedTimer = setTimeout(() => badge.classList.add("hidden"), 1800);
+      }
+    }
+  }
+  var waitNameForm = $("#waitNameForm");
+  var waitNameInput = $("#waitNameInput");
+  if (waitNameInput) {
+    waitNameInput.addEventListener("input", () => {
+      nameDirty = true;
+      const badge = $("#waitNameSaved");
+      if (badge) badge.classList.add("hidden");
+    });
+    waitNameInput.addEventListener("blur", () => {
+      if (nameDirty) commitWaitName(true);
+    });
+  }
+  if (waitNameForm) {
+    waitNameForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      commitWaitName(true);
+      if (waitNameInput) waitNameInput.blur();
+    });
+  }
   var gasBtn = $("#gasBtn");
   var fxLayer = $("#tapFx");
   var pendingTaps = 0;
@@ -1482,6 +1677,7 @@ body.in-turbo .gas-btn {
         $("#nameInput").value = name;
         joined = true;
         $("#waitName").textContent = name;
+        if (waitNameInput) waitNameInput.value = name;
         showScreen("screenWait");
         announce();
       }

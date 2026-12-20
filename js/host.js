@@ -40,11 +40,13 @@ const game = new ChaseGame((type, e) => {
     case 'phase':
       onPhaseChange(e.phase);
       broadcastSnap();
+      notifyPlayersState();
       break;
     case 'count':
       showCountdown(e.go ? 'ПОЕХАЛИ!' : String(e.n), e.go);
       sfx.count(e.go);
       broadcastSnap();
+      notifyPlayersState();
       break;
     case 'tap':
       renderer.onTap(e.racer, e.turbo);
@@ -64,6 +66,7 @@ const game = new ChaseGame((type, e) => {
     case 'finish':
       renderFinish();
       broadcastSnap();
+      notifyPlayersState();
       break;
   }
 });
@@ -88,7 +91,7 @@ window.__renderer = renderer;
 const PUBLIC_PLAY_URL = 'https://labeevartur.github.io/fsb-chase/play.html';
 
 function playUrl() {
-  return PUBLIC_PLAY_URL + '?room=' + room + '&mode=' + game.mode;
+  return PUBLIC_PLAY_URL + '?v=9&room=' + room + '&mode=' + game.mode;
 }
 
 function drawQR(canvas, text) {
@@ -261,6 +264,14 @@ function broadcastSnap() {
   }
 }
 
+// Разовая отправка персонального state при смене фазы (для совместимости со старым кэшем пульта)
+function notifyPlayersState() {
+  for (const [pid, c] of conns.entries()) {
+    const p = game.players.get(pid);
+    if (p && c && c.open) sendConn(c, stateForPlayer(p));
+  }
+}
+
 function stateForPlayer(p) {
   const r = game.getRacerForPlayer(p.id);
   const dist = game.targetMeters;
@@ -333,7 +344,7 @@ function handleConn(c) {
         sendConn(c, { t: 'full', max: 8 });
         return;
       }
-      sfx.join();
+      if (!msg.rename) sfx.join();
       const r = game.getRacerForPlayer(p.id);
       sendConn(c, {
         ...lobbyPayload(),
@@ -359,7 +370,14 @@ function handleConn(c) {
       }
     }
 
-    if (msg.t === 'squad') {
+    if (msg.t === 'rename') {
+      const p = game.players.get(pid);
+      if (p) {
+        game.addPlayer({ id: pid, name: msg.name, squadId: p.squadId, isBot: false });
+        sendConn(c, stateForPlayer(p));
+        broadcastSnap();
+      }
+    } else if (msg.t === 'squad') {
       game.setPlayerSquad(pid, msg.squadId);
       const p = game.players.get(pid);
       if (p) sendConn(c, stateForPlayer(p));

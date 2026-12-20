@@ -165,6 +165,10 @@
         if (squadId !== null && squadId >= 0 && squadId < this.teamCount) {
           p.squadId = squadId;
         }
+        if (this.mode === "solo") {
+          const r = this.racers.find((x) => x.playerId === p.id);
+          if (r) r.name = cleanName;
+        }
         if (this.phase === "lobby") this.rebuildRacers();
         this.emit("roster");
         return p;
@@ -2103,11 +2107,13 @@
       case "phase":
         onPhaseChange(e.phase);
         broadcastSnap();
+        notifyPlayersState();
         break;
       case "count":
         showCountdown(e.go ? "\u041F\u041E\u0415\u0425\u0410\u041B\u0418!" : String(e.n), e.go);
         sfx.count(e.go);
         broadcastSnap();
+        notifyPlayersState();
         break;
       case "tap":
         renderer.onTap(e.racer, e.turbo);
@@ -2127,6 +2133,7 @@
       case "finish":
         renderFinish();
         broadcastSnap();
+        notifyPlayersState();
         break;
     }
   });
@@ -2143,7 +2150,7 @@
   window.__renderer = renderer;
   var PUBLIC_PLAY_URL = "https://labeevartur.github.io/fsb-chase/play.html";
   function playUrl() {
-    return PUBLIC_PLAY_URL + "?room=" + room + "&mode=" + game.mode;
+    return PUBLIC_PLAY_URL + "?v=9&room=" + room + "&mode=" + game.mode;
   }
   function drawQR(canvas, text) {
     if (!canvas || typeof qrcode === "undefined") return;
@@ -2314,6 +2321,12 @@
       peer.broadcast(snapshotPayload());
     }
   }
+  function notifyPlayersState() {
+    for (const [pid, c] of conns.entries()) {
+      const p = game.players.get(pid);
+      if (p && c && c.open) sendConn(c, stateForPlayer(p));
+    }
+  }
   function stateForPlayer(p) {
     const r = game.getRacerForPlayer(p.id);
     const dist = game.targetMeters;
@@ -2391,7 +2404,7 @@
           sendConn(c, { t: "full", max: 8 });
           return;
         }
-        sfx.join();
+        if (!msg.rename) sfx.join();
         const r = game.getRacerForPlayer(p.id);
         sendConn(c, {
           ...lobbyPayload(),
@@ -2415,7 +2428,14 @@
           return;
         }
       }
-      if (msg.t === "squad") {
+      if (msg.t === "rename") {
+        const p = game.players.get(pid);
+        if (p) {
+          game.addPlayer({ id: pid, name: msg.name, squadId: p.squadId, isBot: false });
+          sendConn(c, stateForPlayer(p));
+          broadcastSnap();
+        }
+      } else if (msg.t === "squad") {
         game.setPlayerSquad(pid, msg.squadId);
         const p = game.players.get(pid);
         if (p) sendConn(c, stateForPlayer(p));

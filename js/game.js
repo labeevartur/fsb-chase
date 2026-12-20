@@ -107,6 +107,10 @@ export class ChaseGame {
       if (squadId !== null && squadId >= 0 && squadId < this.teamCount) {
         p.squadId = squadId;
       }
+      if (this.mode === 'solo') {
+        const r = this.racers.find((x) => x.playerId === p.id);
+        if (r) r.name = cleanName;
+      }
       if (this.phase === 'lobby') this.rebuildRacers();
       this.emit('roster');
       return p;
