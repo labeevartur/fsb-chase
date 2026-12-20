@@ -1,5 +1,6 @@
 (() => {
   // js/shared.js
+  var ROOM_ALPHABET = "ABCDEFGHJKLMNPRSTUVWXYZ23456789";
   var SQUADS = [
     { id: 0, name: "\u0410\u041B\u042C\u0424\u0410", color: "#38bdf8", glow: "rgba(56, 189, 248, 0.55)", keyCode: "Space", keyLabel: "\u041F\u0420\u041E\u0411\u0415\u041B" },
     { id: 1, name: "\u0412\u042B\u041C\u041F\u0415\u041B", color: "#34d399", glow: "rgba(52, 211, 153, 0.55)", keyCode: "Enter", keyLabel: "ENTER" },
@@ -57,6 +58,16 @@
       "\u041F\u0415\u0420\u0415\u0425\u0412\u0410\u0422 \u0417\u0410\u0412\u0415\u0420\u0428\u0401\u041D! {name} \u0431\u0435\u0440\u0451\u0442 \u043F\u0440\u0435\u0441\u0442\u0443\u043F\u043D\u0438\u043A\u0430!"
     ]
   };
+  function makeRoomCode(len = 4) {
+    let s = "";
+    const a = new Uint32Array(len);
+    crypto.getRandomValues(a);
+    for (let i = 0; i < len; i++) s += ROOM_ALPHABET[a[i] % ROOM_ALPHABET.length];
+    return s;
+  }
+  function cleanRoom(s) {
+    return (s || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8);
+  }
   function clamp(v, min, max) {
     return v < min ? min : v > max ? max : v;
   }
@@ -64,7 +75,7 @@
     return arr[Math.random() * arr.length | 0];
   }
 
-  // js/game.js?v=6
+  // js/game.js
   var ChaseGame = class {
     constructor(onEvent) {
       this.onEvent = onEvent || (() => {
@@ -231,8 +242,8 @@
         glow: glow || color,
         keyCode: keyCode || null,
         keyLabel: keyLabel || "",
-        squadId: squadId != null ? squadId : null,
-        playerId: playerId != null ? playerId : null,
+        squadId: squadId ?? null,
+        playerId: playerId ?? null,
         isAiDriven: !!isAiDriven,
         memberCount: 0,
         progress: 0,
@@ -379,7 +390,7 @@
       if (!p) return false;
       const r = this.getRacerForPlayer(playerId);
       if (!r) return false;
-      const taps = clamp(Number(count) || 1, 1, 4);
+      const taps = clamp(Number(count) || 1, 1, 10);
       const now = performance.now();
       for (let i = 0; i < taps; i++) {
         p.taps++;
@@ -596,28 +607,11 @@
   };
 
   // js/shared.js?v=6
-  var ROOM_ALPHABET = "ABCDEFGHJKLMNPRSTUVWXYZ23456789";
-  var SQUADS2 = [
-    { id: 0, name: "\u0410\u041B\u042C\u0424\u0410", color: "#38bdf8", glow: "rgba(56, 189, 248, 0.55)", keyCode: "Space", keyLabel: "\u041F\u0420\u041E\u0411\u0415\u041B" },
-    { id: 1, name: "\u0412\u042B\u041C\u041F\u0415\u041B", color: "#34d399", glow: "rgba(52, 211, 153, 0.55)", keyCode: "Enter", keyLabel: "ENTER" },
-    { id: 2, name: "\u0413\u0420\u041E\u041C", color: "#fbbf24", glow: "rgba(251, 191, 36, 0.55)", keyCode: "KeyA", keyLabel: "A / \u0424" },
-    { id: 3, name: "\u0429\u0418\u0422", color: "#f472b6", glow: "rgba(244, 114, 182, 0.55)", keyCode: "KeyL", keyLabel: "L / \u0414" }
-  ];
-  function makeRoomCode(len = 4) {
-    let s = "";
-    const a = new Uint32Array(len);
-    crypto.getRandomValues(a);
-    for (let i = 0; i < len; i++) s += ROOM_ALPHABET[a[i] % ROOM_ALPHABET.length];
-    return s;
-  }
-  function cleanRoom(s) {
-    return (s || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8);
-  }
   function clamp2(v, min, max) {
     return v < min ? min : v > max ? max : v;
   }
 
-  // js/render.js?v=6
+  // js/render.js
   function roundRectPath(ctx, x, y, w, h, r) {
     const rad = Math.min(r, w / 2, h / 2);
     ctx.beginPath();
@@ -1513,7 +1507,7 @@
     }
   };
 
-  // js/audio.js?v=6
+  // js/audio.js
   var Sfx = class {
     constructor() {
       this.ctx = null;
@@ -1669,7 +1663,7 @@
     }
   };
 
-  // js/relay.js?v=6
+  // js/relay.js
   var RELAY_BROKERS = [
     "wss://broker.emqx.io:8084/mqtt",
     "wss://broker.hivemq.com:8884/mqtt"
@@ -1723,17 +1717,24 @@
       this.clientId = clientId;
       this.owner = owner;
       this.ws = null;
+      this.connAcked = false;
       this.ready = false;
       this.closed = false;
       this.buf = new Uint8Array(0);
       this.packetId = 1;
       this.retry = 1e3;
       this.pingTimer = 0;
+      this.subFallbackTimer = 0;
+      this.reconnectTimer = 0;
+      this.pokeTimer = 0;
       this.lastRecv = 0;
       this.connect();
     }
     connect() {
       if (this.closed) return;
+      clearTimeout(this.reconnectTimer);
+      clearTimeout(this.subFallbackTimer);
+      clearTimeout(this.pokeTimer);
       let ws;
       try {
         ws = new WebSocket(this.url, ["mqtt"]);
@@ -1742,6 +1743,7 @@
         return;
       }
       this.ws = ws;
+      this.connAcked = false;
       this.ready = false;
       this.buf = new Uint8Array(0);
       ws.binaryType = "arraybuffer";
@@ -1761,6 +1763,7 @@
       };
       ws.onmessage = (e) => {
         this.lastRecv = Date.now();
+        clearTimeout(this.pokeTimer);
         const chunk = new Uint8Array(e.data);
         const merged = new Uint8Array(this.buf.length + chunk.length);
         merged.set(this.buf, 0);
@@ -1773,9 +1776,12 @@
       };
       ws.onclose = () => {
         clearTimeout(openTimeout);
+        clearTimeout(this.subFallbackTimer);
+        clearTimeout(this.pokeTimer);
         clearInterval(this.pingTimer);
         if (this.ws !== ws) return;
         const wasReady = this.ready;
+        this.connAcked = false;
         this.ready = false;
         if (wasReady) this.owner.onBrokerChange();
         this.scheduleReconnect();
@@ -1783,21 +1789,56 @@
     }
     scheduleReconnect() {
       if (this.closed) return;
+      clearTimeout(this.reconnectTimer);
       const wait = this.retry;
       this.retry = Math.min(this.retry * 1.7, 8e3);
-      setTimeout(() => this.connect(), wait);
+      this.reconnectTimer = setTimeout(() => this.connect(), wait);
+    }
+    poke() {
+      if (this.closed) return;
+      if (!this.ws || this.ws.readyState >= 2) {
+        this.retry = 1e3;
+        this.connect();
+        return;
+      }
+      if (this.ready && Date.now() - this.lastRecv > 8e3) {
+        const sentAt = Date.now();
+        this.raw(new Uint8Array([192, 0]));
+        clearTimeout(this.pokeTimer);
+        this.pokeTimer = setTimeout(() => {
+          if (!this.closed && this.ready && this.lastRecv < sentAt) {
+            try {
+              if (this.ws) this.ws.close();
+            } catch (_) {
+            }
+          }
+        }, 3e3);
+      }
+    }
+    markReady() {
+      if (this.ready || !this.connAcked) return;
+      clearTimeout(this.subFallbackTimer);
+      this.ready = true;
+      this.retry = 1e3;
+      this.owner.onBrokerChange();
     }
     parse() {
       let buf = this.buf;
       while (buf.length >= 2) {
         let mult = 1, len = 0, i = 1, b;
         do {
-          if (i >= buf.length) return;
+          if (i >= buf.length) {
+            this.buf = buf;
+            return;
+          }
           b = buf[i++];
           len += (b & 127) * mult;
           mult *= 128;
         } while (b & 128);
-        if (buf.length < i + len) return;
+        if (buf.length < i + len) {
+          this.buf = buf;
+          return;
+        }
         const type = buf[0] >> 4;
         const flags = buf[0] & 15;
         const body = buf.subarray(i, i + len);
@@ -1809,9 +1850,15 @@
     handle(type, flags, body) {
       if (type === 2) {
         if (body[1] === 0) {
-          this.ready = true;
+          this.connAcked = true;
           this.retry = 1e3;
-          this.subscribe(this.owner.topics);
+          if (this.owner.topics.length) {
+            this.raw(subscribePacket(this.packetId++, this.owner.topics));
+            clearTimeout(this.subFallbackTimer);
+            this.subFallbackTimer = setTimeout(() => this.markReady(), 600);
+          } else {
+            this.markReady();
+          }
           clearInterval(this.pingTimer);
           this.pingTimer = setInterval(() => {
             if (Date.now() - this.lastRecv > 45e3) {
@@ -1823,13 +1870,14 @@
             }
             this.raw(new Uint8Array([192, 0]));
           }, 15e3);
-          this.owner.onBrokerChange();
         } else {
           try {
             this.ws.close();
           } catch (_) {
           }
         }
+      } else if (type === 9) {
+        this.markReady();
       } else if (type === 3) {
         const qos = flags >> 1 & 3;
         const tlen = body[0] << 8 | body[1];
@@ -1841,7 +1889,7 @@
       }
     }
     subscribe(topics) {
-      if (!this.ready || !topics.length) return;
+      if (!this.connAcked || !topics.length) return;
       this.raw(subscribePacket(this.packetId++, topics));
     }
     publish(topic, payload) {
@@ -1859,6 +1907,9 @@
     }
     close() {
       this.closed = true;
+      clearTimeout(this.reconnectTimer);
+      clearTimeout(this.subFallbackTimer);
+      clearTimeout(this.pokeTimer);
       clearInterval(this.pingTimer);
       try {
         if (this.ws) this.ws.close();
@@ -1911,6 +1962,10 @@
         this.topics = [`${this.base()}/all`, `${this.base()}/to/${this.cid}`];
       }
       for (const s of this.sockets || []) s.subscribe(this.topics);
+    }
+    poke() {
+      if (this.destroyed) return;
+      for (const s of this.sockets) s.poke();
     }
     onBrokerChange() {
       const online = this.sockets.some((s) => s.ready);
@@ -1998,12 +2053,12 @@
     const sweeper = setInterval(() => {
       const now = Date.now();
       for (const [cid, link] of [...links]) {
-        if (now - link.lastSeen > 15e3) {
+        if (now - link.lastSeen > 45e3) {
           links.delete(cid);
           link.close();
         }
       }
-    }, 3e3);
+    }, 5e3);
     relay.broadcast = (msg) => relay.publish(`${relay.base()}/all`, { f: "host", m: msg });
     const origDestroy = relay.destroy.bind(relay);
     relay.destroy = () => {
@@ -2022,7 +2077,12 @@
   var conns = /* @__PURE__ */ new Map();
   var peekConns = /* @__PURE__ */ new Set();
   var peer = null;
-  var room = cleanRoom(qs.get("room")) || sessionStorage.getItem("fsbc-room") || makeRoomCode(4);
+  var savedRoom = "";
+  try {
+    savedRoom = sessionStorage.getItem("fsbc-room") || "";
+  } catch (_) {
+  }
+  var room = cleanRoom(qs.get("room")) || savedRoom || makeRoomCode(4);
   var hudDirty = true;
   var rosterDirty = true;
   var game = new ChaseGame((type, e) => {
@@ -2032,22 +2092,22 @@
         hudDirty = true;
         showRoom();
         renderRoster();
-        broadcastLobby();
-        broadcastState();
+        broadcastSnap();
         break;
       case "roster":
         rosterDirty = false;
         hudDirty = true;
         renderRoster();
-        broadcastLobby();
+        broadcastSnap();
         break;
       case "phase":
         onPhaseChange(e.phase);
-        broadcastState();
+        broadcastSnap();
         break;
       case "count":
         showCountdown(e.go ? "\u041F\u041E\u0415\u0425\u0410\u041B\u0418!" : String(e.n), e.go);
         sfx.count(e.go);
+        broadcastSnap();
         break;
       case "tap":
         renderer.onTap(e.racer, e.turbo);
@@ -2066,7 +2126,7 @@
         break;
       case "finish":
         renderFinish();
-        broadcastState();
+        broadcastSnap();
         break;
     }
   });
@@ -2118,7 +2178,10 @@
     el.querySelector(".net-text").textContent = text;
   }
   function showRoom() {
-    sessionStorage.setItem("fsbc-room", room);
+    try {
+      sessionStorage.setItem("fsbc-room", room);
+    } catch (_) {
+    }
     const url = playUrl();
     drawQR($("#qrCanvas"), url);
     drawQR($("#qrBigCanvas"), url);
@@ -2126,9 +2189,12 @@
     $("#qrBigRoom").textContent = room;
     $("#roomUrl").textContent = url.replace(/^https?:\/\//, "");
     $("#qrBigUrl").textContent = url.replace(/^https?:\/\//, "");
-    const u = new URL(location.href);
-    u.searchParams.set("room", room);
-    history.replaceState(null, "", u);
+    try {
+      const u = new URL(location.href);
+      u.searchParams.set("room", room);
+      history.replaceState(null, "", u);
+    } catch (_) {
+    }
   }
   var peerRetryTimer = 0;
   function startPeer() {
@@ -2145,7 +2211,11 @@
     p.on("online", () => {
       if (peer !== p) return;
       setNet("ok", "\u041E\u043D\u043B\u0430\u0439\u043D \u2022 \u0441\u0435\u0440\u0432\u0435\u0440 \u043F\u043E\u0434\u043A\u043B\u044E\u0447\u0451\u043D");
-      broadcastLobby();
+      broadcastSnap();
+    });
+    p.on("resubscribe", () => {
+      if (peer !== p) return;
+      broadcastSnap();
     });
     p.on("offline", () => {
       if (peer !== p) return;
@@ -2158,6 +2228,7 @@
   }
   function ensureHostOnline() {
     if (!peer || peer.destroyed) startPeer();
+    else if (typeof peer.poke === "function") peer.poke();
   }
   window.addEventListener("online", ensureHostOnline);
   document.addEventListener("visibilitychange", () => {
@@ -2171,12 +2242,61 @@
       teamCount: game.teamCount,
       phase: game.phase,
       totalPlayers: game.players.size,
-      squads: SQUADS2.slice(0, game.teamCount).map((s, i) => ({
+      squads: SQUADS.slice(0, game.teamCount).map((s, i) => ({
         id: s.id,
         name: s.name,
         color: s.color,
         count: counts[i] || 0
       }))
+    };
+  }
+  function snapshotPayload() {
+    const dist = game.targetMeters;
+    const counts = game.getSquadCounts();
+    const players = {};
+    for (const [pid, p] of game.players.entries()) {
+      if (p.isBot) continue;
+      const cidKey = pid.startsWith("p:") ? pid.slice(2) : pid;
+      const r = game.getRacerForPlayer(pid);
+      players[cidKey] = {
+        sq: p.squadId,
+        t: p.roundTaps,
+        cps: p.cps,
+        rid: r ? r.id : null,
+        mvp: !!(game.mvp && game.mvp.id === pid)
+      };
+    }
+    const racers = game.racers.map((r) => ({
+      id: r.id,
+      sq: r.squadId,
+      n: r.name,
+      c: r.color,
+      sp: Math.round(r.speed * 6.8),
+      cps: r.cps,
+      tc: Math.round(r.turboCharge * 100) / 100,
+      tb: r.turboTimer > 0 ? 1 : 0,
+      pl: r.place,
+      rem: Math.max(0, Math.round(dist - r.progress))
+    }));
+    return {
+      t: "snap",
+      phase: game.phase,
+      mode: game.mode,
+      teamCount: game.teamCount,
+      totalPlayers: game.players.size,
+      countdown: game.countdownText,
+      dist,
+      totalRacers: game.racers.length,
+      winnerId: game.winner ? game.winner.id : null,
+      winnerName: game.winner ? game.winner.name : "",
+      squads: SQUADS.slice(0, game.teamCount).map((s, i) => ({
+        id: s.id,
+        name: s.name,
+        color: s.color,
+        count: counts[i] || 0
+      })),
+      racers,
+      players
     };
   }
   function sendConn(c, msg) {
@@ -2187,12 +2307,13 @@
       }
     }
   }
-  function broadcastLobby() {
-    if (peer && typeof peer.broadcast === "function") peer.broadcast(lobbyPayload());
+  var lastSnapAt = 0;
+  function broadcastSnap() {
+    if (peer && peer.online && typeof peer.broadcast === "function") {
+      lastSnapAt = Date.now();
+      peer.broadcast(snapshotPayload());
+    }
   }
-  setInterval(() => {
-    if (peer && peer.online) broadcastLobby();
-  }, 2e3);
   function stateForPlayer(p) {
     const r = game.getRacerForPlayer(p.id);
     const dist = game.targetMeters;
@@ -2225,31 +2346,32 @@
       mvpTaps: game.mvp ? game.mvp.roundTaps : 0
     };
   }
-  function broadcastState() {
-    for (const [pid, c] of [...conns.entries()]) {
-      const p = game.players.get(pid);
-      if (!p || !c) {
-        conns.delete(pid);
-        continue;
-      }
-      if (!c.open) {
-        conns.delete(pid);
-        p.connected = false;
-        p.lostAt = p.lostAt || performance.now();
-        rosterDirty = true;
-        continue;
-      }
-      sendConn(c, stateForPlayer(p));
-    }
-  }
   function handleConn(c) {
     let pid = null;
-    peekConns.add(c);
-    sendConn(c, lobbyPayload());
+    const knownPid = "p:" + String(c.peer || "").slice(0, 40);
+    const knownPlayer = game.players.get(knownPid);
+    if (knownPlayer) {
+      pid = knownPid;
+      const old = conns.get(pid);
+      if (old && old !== c) {
+        try {
+          old.close();
+        } catch (_) {
+        }
+      }
+      conns.set(pid, c);
+      knownPlayer.connected = true;
+      knownPlayer.lostAt = 0;
+      rosterDirty = true;
+      sendConn(c, stateForPlayer(knownPlayer));
+    } else {
+      peekConns.add(c);
+      sendConn(c, snapshotPayload());
+    }
     c.on("data", (msg) => {
       if (!msg || typeof msg !== "object") return;
       if (msg.t === "peek") {
-        sendConn(c, lobbyPayload());
+        sendConn(c, snapshotPayload());
         return;
       }
       if (msg.t === "hello") {
@@ -2281,14 +2403,29 @@
           inRace: !!r
         });
         sendConn(c, stateForPlayer(p));
+        broadcastSnap();
         return;
       }
-      if (!pid) return;
+      if (!pid) {
+        const fallbackPid = "p:" + String(c.peer || "").slice(0, 40);
+        if (game.players.has(fallbackPid)) {
+          pid = fallbackPid;
+          conns.set(pid, c);
+        } else {
+          return;
+        }
+      }
       if (msg.t === "squad") {
         game.setPlayerSquad(pid, msg.squadId);
         const p = game.players.get(pid);
         if (p) sendConn(c, stateForPlayer(p));
+        broadcastSnap();
       } else if (msg.t === "tap") {
+        const p = game.players.get(pid);
+        if (p) {
+          p.connected = true;
+          p.lostAt = 0;
+        }
         game.registerPlayerTap(pid, msg.n || 1);
       } else if (msg.t === "bye") {
         conns.delete(pid);
@@ -2310,14 +2447,29 @@
     c.on("error", onDrop);
   }
   setInterval(() => {
-    broadcastState();
+    const active = game.phase === "countdown" || game.phase === "racing" || game.phase === "arrest";
+    const interval = active ? 220 : 1e3;
+    if (Date.now() - lastSnapAt >= interval) {
+      broadcastSnap();
+    }
     const now = performance.now();
+    for (const [pid, c] of [...conns.entries()]) {
+      if (!c || !c.open) {
+        conns.delete(pid);
+        const p = game.players.get(pid);
+        if (p) {
+          p.connected = false;
+          p.lostAt = p.lostAt || now;
+          rosterDirty = true;
+        }
+      }
+    }
     for (const p of [...game.players.values()]) {
-      if (!p.isBot && !p.connected && p.lostAt && now - p.lostAt > 2e4 && game.phase === "lobby") {
+      if (!p.isBot && !p.connected && p.lostAt && now - p.lostAt > 6e4 && game.phase === "lobby") {
         game.removePlayer(p.id);
       }
     }
-  }, 120);
+  }, 110);
   function onPhaseChange(phase) {
     if (phase === "countdown" || phase === "lobby") renderer.resetFx();
     document.body.dataset.phase = phase;
@@ -2365,7 +2517,7 @@
     if (game.mode === "team") {
       let html = '<div class="squad-grid">';
       for (let i = 0; i < game.teamCount; i++) {
-        const sq = SQUADS2[i];
+        const sq = SQUADS[i];
         const members = [...game.players.values()].filter((p) => p.squadId === i);
         html += `
         <div class="squad-card" style="--accent:${sq.color}">

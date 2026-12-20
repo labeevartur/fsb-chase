@@ -1,12 +1,12 @@
 // Проектор: PeerJS WebRTC хост, QR-код, лобби, HUD и игровой цикл
-import { ChaseGame } from './game.js?v=6';
-import { ChaseRenderer } from './render.js?v=6';
-import { Sfx } from './audio.js?v=6';
+import { ChaseGame } from './game.js';
+import { ChaseRenderer } from './render.js';
+import { Sfx } from './audio.js';
 import {
   SQUADS, RACE_LENGTHS,
   makeRoomCode, cleanRoom,
-} from './shared.js?v=6';
-import { createHostRelay } from './relay.js?v=6';
+} from './shared.js';
+import { createHostRelay } from './relay.js';
 
 const $ = (s) => document.querySelector(s);
 const qs = new URLSearchParams(location.search);
@@ -17,7 +17,8 @@ const conns = new Map(); // playerId -> DataConnection
 const peekConns = new Set(); // DataConnections on join screen before hello
 
 let peer = null;
-let room = cleanRoom(qs.get('room')) || sessionStorage.getItem('fsbc-room') || makeRoomCode(4);
+let savedRoom = ''; try { savedRoom = sessionStorage.getItem('fsbc-room') || ''; } catch (_) {}
+let room = cleanRoom(qs.get('room')) || savedRoom || makeRoomCode(4);
 let hudDirty = true;
 let rosterDirty = true;
 
@@ -28,22 +29,22 @@ const game = new ChaseGame((type, e) => {
       hudDirty = true;
       showRoom();
       renderRoster();
-      broadcastLobby();
-      broadcastState();
+      broadcastSnap();
       break;
     case 'roster':
       rosterDirty = false;
       hudDirty = true;
       renderRoster();
-      broadcastLobby();
+      broadcastSnap();
       break;
     case 'phase':
       onPhaseChange(e.phase);
-      broadcastState();
+      broadcastSnap();
       break;
     case 'count':
       showCountdown(e.go ? 'ПОЕХАЛИ!' : String(e.n), e.go);
       sfx.count(e.go);
+      broadcastSnap();
       break;
     case 'tap':
       renderer.onTap(e.racer, e.turbo);
@@ -62,7 +63,7 @@ const game = new ChaseGame((type, e) => {
       break;
     case 'finish':
       renderFinish();
-      broadcastState();
+      broadcastSnap();
       break;
   }
 });
@@ -125,7 +126,7 @@ function setNet(state, text) {
 }
 
 function showRoom() {
-  sessionStorage.setItem('fsbc-room', room);
+  try { sessionStorage.setItem('fsbc-room', room); } catch (_) {}
   const url = playUrl();
   drawQR($('#qrCanvas'), url);
   drawQR($('#qrBigCanvas'), url);
@@ -133,9 +134,11 @@ function showRoom() {
   $('#qrBigRoom').textContent = room;
   $('#roomUrl').textContent = url.replace(/^https?:\/\//, '');
   $('#qrBigUrl').textContent = url.replace(/^https?:\/\//, '');
-  const u = new URL(location.href);
-  u.searchParams.set('room', room);
-  history.replaceState(null, '', u);
+  try {
+    const u = new URL(location.href);
+    u.searchParams.set('room', room);
+    history.replaceState(null, '', u);
+  } catch (_) {}
 }
 
 let peerRetryTimer = 0;
@@ -152,7 +155,11 @@ function startPeer() {
   p.on('online', () => {
     if (peer !== p) return;
     setNet('ok', 'Онлайн • сервер подключён');
-    broadcastLobby();
+    broadcastSnap();
+  });
+  p.on('resubscribe', () => {
+    if (peer !== p) return;
+    broadcastSnap();
   });
   p.on('offline', () => {
     if (peer !== p) return;
@@ -166,6 +173,7 @@ function startPeer() {
 
 function ensureHostOnline() {
   if (!peer || peer.destroyed) startPeer();
+  else if (typeof peer.poke === 'function') peer.poke();
 }
 window.addEventListener('online', ensureHostOnline);
 document.addEventListener('visibilitychange', () => {
@@ -189,20 +197,69 @@ function lobbyPayload() {
   };
 }
 
+function snapshotPayload() {
+  const dist = game.targetMeters;
+  const counts = game.getSquadCounts();
+  const players = {};
+  for (const [pid, p] of game.players.entries()) {
+    if (p.isBot) continue;
+    const cidKey = pid.startsWith('p:') ? pid.slice(2) : pid;
+    const r = game.getRacerForPlayer(pid);
+    players[cidKey] = {
+      sq: p.squadId,
+      t: p.roundTaps,
+      cps: p.cps,
+      rid: r ? r.id : null,
+      mvp: !!(game.mvp && game.mvp.id === pid),
+    };
+  }
+  const racers = game.racers.map((r) => ({
+    id: r.id,
+    sq: r.squadId,
+    n: r.name,
+    c: r.color,
+    sp: Math.round(r.speed * 6.8),
+    cps: r.cps,
+    tc: Math.round(r.turboCharge * 100) / 100,
+    tb: r.turboTimer > 0 ? 1 : 0,
+    pl: r.place,
+    rem: Math.max(0, Math.round(dist - r.progress)),
+  }));
+  return {
+    t: 'snap',
+    phase: game.phase,
+    mode: game.mode,
+    teamCount: game.teamCount,
+    totalPlayers: game.players.size,
+    countdown: game.countdownText,
+    dist,
+    totalRacers: game.racers.length,
+    winnerId: game.winner ? game.winner.id : null,
+    winnerName: game.winner ? game.winner.name : '',
+    squads: SQUADS.slice(0, game.teamCount).map((s, i) => ({
+      id: s.id,
+      name: s.name,
+      color: s.color,
+      count: counts[i] || 0,
+    })),
+    racers,
+    players,
+  };
+}
+
 function sendConn(c, msg) {
   if (c && c.open) {
     try { c.send(msg); } catch (_) {}
   }
 }
 
-function broadcastLobby() {
-  if (peer && typeof peer.broadcast === 'function') peer.broadcast(lobbyPayload());
+let lastSnapAt = 0;
+function broadcastSnap() {
+  if (peer && peer.online && typeof peer.broadcast === 'function') {
+    lastSnapAt = Date.now();
+    peer.broadcast(snapshotPayload());
+  }
 }
-
-// Проектор регулярно сообщает телефонам, что комната онлайн
-setInterval(() => {
-  if (peer && peer.online) broadcastLobby();
-}, 2000);
 
 function stateForPlayer(p) {
   const r = game.getRacerForPlayer(p.id);
@@ -238,33 +295,29 @@ function stateForPlayer(p) {
   };
 }
 
-function broadcastState() {
-  for (const [pid, c] of [...conns.entries()]) {
-    const p = game.players.get(pid);
-    if (!p || !c) {
-      conns.delete(pid);
-      continue;
-    }
-    if (!c.open) {
-      conns.delete(pid);
-      p.connected = false;
-      p.lostAt = p.lostAt || performance.now();
-      rosterDirty = true;
-      continue;
-    }
-    sendConn(c, stateForPlayer(p));
-  }
-}
-
 function handleConn(c) {
   let pid = null;
-  peekConns.add(c);
-  sendConn(c, lobbyPayload());
+  // Автовосстановление привязки, если телефон вернулся после кратковременного обрыва
+  const knownPid = 'p:' + String(c.peer || '').slice(0, 40);
+  const knownPlayer = game.players.get(knownPid);
+  if (knownPlayer) {
+    pid = knownPid;
+    const old = conns.get(pid);
+    if (old && old !== c) { try { old.close(); } catch (_) {} }
+    conns.set(pid, c);
+    knownPlayer.connected = true;
+    knownPlayer.lostAt = 0;
+    rosterDirty = true;
+    sendConn(c, stateForPlayer(knownPlayer));
+  } else {
+    peekConns.add(c);
+    sendConn(c, snapshotPayload());
+  }
 
   c.on('data', (msg) => {
     if (!msg || typeof msg !== 'object') return;
     if (msg.t === 'peek') {
-      sendConn(c, lobbyPayload());
+      sendConn(c, snapshotPayload());
       return;
     }
     if (msg.t === 'hello') {
@@ -292,16 +345,31 @@ function handleConn(c) {
         inRace: !!r,
       });
       sendConn(c, stateForPlayer(p));
+      broadcastSnap();
       return;
     }
 
-    if (!pid) return;
+    if (!pid) {
+      const fallbackPid = 'p:' + String(c.peer || '').slice(0, 40);
+      if (game.players.has(fallbackPid)) {
+        pid = fallbackPid;
+        conns.set(pid, c);
+      } else {
+        return;
+      }
+    }
 
     if (msg.t === 'squad') {
       game.setPlayerSquad(pid, msg.squadId);
       const p = game.players.get(pid);
       if (p) sendConn(c, stateForPlayer(p));
+      broadcastSnap();
     } else if (msg.t === 'tap') {
+      const p = game.players.get(pid);
+      if (p) {
+        p.connected = true;
+        p.lostAt = 0;
+      }
       game.registerPlayerTap(pid, msg.n || 1);
     } else if (msg.t === 'bye') {
       conns.delete(pid);
@@ -324,16 +392,32 @@ function handleConn(c) {
   c.on('error', onDrop);
 }
 
-// Периодическая рассылка состояния на телефоны + очистка отвалившихся в лобби
+// Один компактный снимок состояния в общий канал: ~4.5 сообщ/с в гонке, 1 сообщ/с в лобби.
+// Это исключает перегрузку публичных брокеров при любом числе телефонов.
 setInterval(() => {
-  broadcastState();
+  const active = game.phase === 'countdown' || game.phase === 'racing' || game.phase === 'arrest';
+  const interval = active ? 220 : 1000;
+  if (Date.now() - lastSnapAt >= interval) {
+    broadcastSnap();
+  }
   const now = performance.now();
+  for (const [pid, c] of [...conns.entries()]) {
+    if (!c || !c.open) {
+      conns.delete(pid);
+      const p = game.players.get(pid);
+      if (p) {
+        p.connected = false;
+        p.lostAt = p.lostAt || now;
+        rosterDirty = true;
+      }
+    }
+  }
   for (const p of [...game.players.values()]) {
-    if (!p.isBot && !p.connected && p.lostAt && now - p.lostAt > 20000 && game.phase === 'lobby') {
+    if (!p.isBot && !p.connected && p.lostAt && now - p.lostAt > 60000 && game.phase === 'lobby') {
       game.removePlayer(p.id);
     }
   }
-}, 120);
+}, 110);
 
 // ---------- Интерфейс проектора ----------
 function onPhaseChange(phase) {

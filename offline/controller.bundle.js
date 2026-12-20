@@ -1,5 +1,5 @@
 (() => {
-  // js/shared.js?v=6
+  // js/shared.js
   var SQUADS = [
     { id: 0, name: "\u0410\u041B\u042C\u0424\u0410", color: "#38bdf8", glow: "rgba(56, 189, 248, 0.55)", keyCode: "Space", keyLabel: "\u041F\u0420\u041E\u0411\u0415\u041B" },
     { id: 1, name: "\u0412\u042B\u041C\u041F\u0415\u041B", color: "#34d399", glow: "rgba(52, 211, 153, 0.55)", keyCode: "Enter", keyLabel: "ENTER" },
@@ -10,7 +10,7 @@
     return (s || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8);
   }
 
-  // js/relay.js?v=6
+  // js/relay.js
   var RELAY_BROKERS = [
     "wss://broker.emqx.io:8084/mqtt",
     "wss://broker.hivemq.com:8884/mqtt"
@@ -64,17 +64,24 @@
       this.clientId = clientId;
       this.owner = owner;
       this.ws = null;
+      this.connAcked = false;
       this.ready = false;
       this.closed = false;
       this.buf = new Uint8Array(0);
       this.packetId = 1;
       this.retry = 1e3;
       this.pingTimer = 0;
+      this.subFallbackTimer = 0;
+      this.reconnectTimer = 0;
+      this.pokeTimer = 0;
       this.lastRecv = 0;
       this.connect();
     }
     connect() {
       if (this.closed) return;
+      clearTimeout(this.reconnectTimer);
+      clearTimeout(this.subFallbackTimer);
+      clearTimeout(this.pokeTimer);
       let ws;
       try {
         ws = new WebSocket(this.url, ["mqtt"]);
@@ -83,6 +90,7 @@
         return;
       }
       this.ws = ws;
+      this.connAcked = false;
       this.ready = false;
       this.buf = new Uint8Array(0);
       ws.binaryType = "arraybuffer";
@@ -102,6 +110,7 @@
       };
       ws.onmessage = (e) => {
         this.lastRecv = Date.now();
+        clearTimeout(this.pokeTimer);
         const chunk = new Uint8Array(e.data);
         const merged = new Uint8Array(this.buf.length + chunk.length);
         merged.set(this.buf, 0);
@@ -114,9 +123,12 @@
       };
       ws.onclose = () => {
         clearTimeout(openTimeout);
+        clearTimeout(this.subFallbackTimer);
+        clearTimeout(this.pokeTimer);
         clearInterval(this.pingTimer);
         if (this.ws !== ws) return;
         const wasReady = this.ready;
+        this.connAcked = false;
         this.ready = false;
         if (wasReady) this.owner.onBrokerChange();
         this.scheduleReconnect();
@@ -124,21 +136,56 @@
     }
     scheduleReconnect() {
       if (this.closed) return;
+      clearTimeout(this.reconnectTimer);
       const wait = this.retry;
       this.retry = Math.min(this.retry * 1.7, 8e3);
-      setTimeout(() => this.connect(), wait);
+      this.reconnectTimer = setTimeout(() => this.connect(), wait);
+    }
+    poke() {
+      if (this.closed) return;
+      if (!this.ws || this.ws.readyState >= 2) {
+        this.retry = 1e3;
+        this.connect();
+        return;
+      }
+      if (this.ready && Date.now() - this.lastRecv > 8e3) {
+        const sentAt = Date.now();
+        this.raw(new Uint8Array([192, 0]));
+        clearTimeout(this.pokeTimer);
+        this.pokeTimer = setTimeout(() => {
+          if (!this.closed && this.ready && this.lastRecv < sentAt) {
+            try {
+              if (this.ws) this.ws.close();
+            } catch (_) {
+            }
+          }
+        }, 3e3);
+      }
+    }
+    markReady() {
+      if (this.ready || !this.connAcked) return;
+      clearTimeout(this.subFallbackTimer);
+      this.ready = true;
+      this.retry = 1e3;
+      this.owner.onBrokerChange();
     }
     parse() {
       let buf = this.buf;
       while (buf.length >= 2) {
         let mult = 1, len = 0, i = 1, b;
         do {
-          if (i >= buf.length) return;
+          if (i >= buf.length) {
+            this.buf = buf;
+            return;
+          }
           b = buf[i++];
           len += (b & 127) * mult;
           mult *= 128;
         } while (b & 128);
-        if (buf.length < i + len) return;
+        if (buf.length < i + len) {
+          this.buf = buf;
+          return;
+        }
         const type = buf[0] >> 4;
         const flags = buf[0] & 15;
         const body = buf.subarray(i, i + len);
@@ -150,9 +197,15 @@
     handle(type, flags, body) {
       if (type === 2) {
         if (body[1] === 0) {
-          this.ready = true;
+          this.connAcked = true;
           this.retry = 1e3;
-          this.subscribe(this.owner.topics);
+          if (this.owner.topics.length) {
+            this.raw(subscribePacket(this.packetId++, this.owner.topics));
+            clearTimeout(this.subFallbackTimer);
+            this.subFallbackTimer = setTimeout(() => this.markReady(), 600);
+          } else {
+            this.markReady();
+          }
           clearInterval(this.pingTimer);
           this.pingTimer = setInterval(() => {
             if (Date.now() - this.lastRecv > 45e3) {
@@ -164,13 +217,14 @@
             }
             this.raw(new Uint8Array([192, 0]));
           }, 15e3);
-          this.owner.onBrokerChange();
         } else {
           try {
             this.ws.close();
           } catch (_) {
           }
         }
+      } else if (type === 9) {
+        this.markReady();
       } else if (type === 3) {
         const qos = flags >> 1 & 3;
         const tlen = body[0] << 8 | body[1];
@@ -182,7 +236,7 @@
       }
     }
     subscribe(topics) {
-      if (!this.ready || !topics.length) return;
+      if (!this.connAcked || !topics.length) return;
       this.raw(subscribePacket(this.packetId++, topics));
     }
     publish(topic, payload) {
@@ -200,6 +254,9 @@
     }
     close() {
       this.closed = true;
+      clearTimeout(this.reconnectTimer);
+      clearTimeout(this.subFallbackTimer);
+      clearTimeout(this.pokeTimer);
       clearInterval(this.pingTimer);
       try {
         if (this.ws) this.ws.close();
@@ -252,6 +309,10 @@
         this.topics = [`${this.base()}/all`, `${this.base()}/to/${this.cid}`];
       }
       for (const s of this.sockets || []) s.subscribe(this.topics);
+    }
+    poke() {
+      if (this.destroyed) return;
+      for (const s of this.sockets) s.poke();
     }
     onBrokerChange() {
       const online = this.sockets.some((s) => s.ready);
@@ -306,6 +367,9 @@
         this.sendRaw({ t: "ping" });
         this.emit("server");
       });
+      this.relay.on("resubscribe", () => {
+        this.sendRaw({ t: "ping" });
+      });
       this.relay.on("offline", () => this.emit("server-lost"));
       this.relay.on("message", (topic, env) => {
         if (env.f !== "host" || !env.m) return;
@@ -319,7 +383,7 @@
       this.pingTimer = setInterval(() => {
         if (this.closed) return;
         this.sendRaw({ t: "ping" });
-        if (this.open && Date.now() - this.lastHostMsg > 1e4) {
+        if (this.open && Date.now() - this.lastHostMsg > 15e3) {
           this.open = false;
           this.emit("host-lost");
         }
@@ -328,11 +392,16 @@
     get serverOnline() {
       return this.relay.online;
     }
+    poke() {
+      if (this.closed) return;
+      this.relay.poke();
+      this.sendRaw({ t: "ping" });
+    }
     sendRaw(msg) {
       return this.relay.publish(`${this.relay.base()}/up`, { f: "client", c: this.cid, m: msg });
     }
     send(msg) {
-      if (!this.open && msg.t !== "peek" && msg.t !== "hello") return;
+      if (!this.open && !this.serverOnline && msg.t !== "peek" && msg.t !== "hello") return;
       this.sendRaw(msg);
     }
     setRoom(room2) {
@@ -354,12 +423,23 @@
   var $ = (s) => document.querySelector(s);
   var qs = new URLSearchParams(location.search);
   var room = cleanRoom(qs.get("room"));
-  var cid = sessionStorage.getItem("fsbc-cid");
+  var cid = "";
+  try {
+    cid = sessionStorage.getItem("fsbc-cid") || "";
+  } catch (_) {
+  }
   if (!cid) {
     cid = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
-    sessionStorage.setItem("fsbc-cid", cid);
+    try {
+      sessionStorage.setItem("fsbc-cid", cid);
+    } catch (_) {
+    }
   }
-  var savedName = localStorage.getItem("fsbc-name") || "";
+  var savedName = "";
+  try {
+    savedName = localStorage.getItem("fsbc-name") || "";
+  } catch (_) {
+  }
   $("#nameInput").value = savedName;
   if (room) {
     $("#roomInput").value = room;
@@ -372,6 +452,7 @@
   var connected = false;
   var joined = false;
   var welcomed = false;
+  var lastRehelloAt = 0;
   var DEFAULT_WAIT_HINT = "\u0421\u043C\u043E\u0442\u0440\u0438 \u043D\u0430 \u044D\u043A\u0440\u0430\u043D \u043F\u0440\u043E\u0435\u043A\u0442\u043E\u0440\u0430 \u2014 \u0441\u043A\u043E\u0440\u043E \u0441\u0442\u0430\u0440\u0442 \u043F\u043E\u0433\u043E\u043D\u0438!<br />\u041F\u0440\u0438\u0433\u043E\u0442\u043E\u0432\u044C \u043F\u0430\u043B\u0435\u0446 \u043A \u043A\u043D\u043E\u043F\u043A\u0435 \xAB\u0413\u0410\u0417!\xBB";
   var initialMode = qs.get("mode") === "solo" ? "solo" : "team";
   var lobbyInfo = {
@@ -456,15 +537,25 @@
     }
   }
   function send(msg) {
-    if (conn && conn.open) {
+    if (conn && !conn.closed && (conn.open || conn.serverOnline)) {
       try {
-        conn.send(msg);
+        conn.sendRaw(msg);
       } catch (_) {
       }
     }
   }
   var helloTimer = 0;
   var hostWaitTimer = 0;
+  function sendHelloOnce() {
+    if (!conn || conn.closed || !joined) return;
+    lastRehelloAt = Date.now();
+    conn.sendRaw({
+      t: "hello",
+      cid,
+      name: myState.name,
+      squadId: welcomed ? myState.squadId : selectedSquad
+    });
+  }
   function connectPeer() {
     if (!room) return;
     if (conn && !conn.closed && conn.relay.room === room) {
@@ -478,6 +569,7 @@
       }
     }
     connected = false;
+    welcomed = false;
     setConnPill("wait", "\u041F\u043E\u0434\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u0435 \u043A \u0441\u0435\u0440\u0432\u0435\u0440\u0443\u2026");
     const c = conn = new ClientLink({ room, cid });
     c.on("server", () => {
@@ -495,7 +587,7 @@
       clearTimeout(hostWaitTimer);
       connected = true;
       setConnPill("ok", "\u041D\u0430 \u0441\u0432\u044F\u0437\u0438 \u2022 " + room);
-      announce();
+      if (joined && !welcomed) announce();
     });
     c.on("data", (m) => {
       if (conn !== c) return;
@@ -512,27 +604,20 @@
       if (conn === c && !c.open) {
         setConnPill("bad", c.serverOnline ? "\u041A\u043E\u043C\u043D\u0430\u0442\u0430 \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D\u0430 \u2014 \u043F\u0440\u043E\u0432\u0435\u0440\u044C \u043A\u043E\u0434" : "\u041D\u0435\u0442 \u0441\u0432\u044F\u0437\u0438 \u0441 \u0441\u0435\u0440\u0432\u0435\u0440\u043E\u043C \u2014 \u043F\u0435\u0440\u0435\u043F\u043E\u0434\u043A\u043B\u044E\u0447\u0430\u0435\u043C\u0441\u044F\u2026");
       }
-    }, 1e4);
+    }, 12e3);
   }
   function announce() {
     if (!conn || conn.closed) return;
     clearInterval(helloTimer);
     if (joined) {
-      const hello = () => conn && conn.sendRaw({ t: "hello", cid, name: myState.name, squadId: welcomed ? myState.squadId : selectedSquad });
-      hello();
-      let tries = 0;
+      sendHelloOnce();
       const link = conn;
-      let acked = false;
-      const onAck = (m) => {
-        if (m && m.t === "welcome") acked = true;
-      };
-      link.on("data", onAck);
       helloTimer = setInterval(() => {
-        if (conn !== link || link.closed || acked || ++tries > 20) {
+        if (conn !== link || link.closed || welcomed) {
           clearInterval(helloTimer);
           return;
         }
-        hello();
+        sendHelloOnce();
       }, 1500);
     } else {
       conn.sendRaw({ t: "peek", cid });
@@ -540,15 +625,95 @@
   }
   function ensureClientOnline() {
     if (!room) return;
-    if (!conn || conn.closed) connectPeer();
-    else announce();
+    if (!conn || conn.closed) {
+      connectPeer();
+    } else {
+      conn.poke();
+      if (joined && !welcomed) announce();
+    }
   }
   window.addEventListener("online", ensureClientOnline);
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") ensureClientOnline();
   });
+  function applyState(m) {
+    const prevPhase = myState.phase;
+    myState.phase = m.phase;
+    myState.color = m.racerColor || myState.color;
+    if (typeof m.squadId === "number") myState.squadId = m.squadId;
+    document.documentElement.style.setProperty("--accent", myState.color);
+    if (!joined) return;
+    const waitHintEl = $("#screenWait .wait-hint");
+    if (m.phase === "lobby") {
+      myState.localTaps = 0;
+      myState.localTapTimes = [];
+      document.body.classList.remove("in-turbo");
+      $("#waitSquadLabel").textContent = lobbyInfo.mode === "team" ? m.racerName : "\u041B\u0438\u0447\u043D\u0430\u044F \u043C\u0430\u0448\u0438\u043D\u0430 \u0424\u0421\u0411";
+      if (waitHintEl) {
+        waitHintEl.innerHTML = m.inRace === false ? "\u0412 \u0440\u0435\u0436\u0438\u043C\u0435 \xAB\u041A\u0430\u0436\u0434\u044B\u0439 \u0437\u0430 \u0441\u0435\u0431\u044F\xBB \u0441\u0435\u0439\u0447\u0430\u0441 \u043C\u0430\u043A\u0441\u0438\u043C\u0443\u043C 8 \u043C\u0430\u0448\u0438\u043D \u2014 \u043E\u0436\u0438\u0434\u0430\u0439 \u043E\u0441\u0432\u043E\u0431\u043E\u0436\u0434\u0435\u043D\u0438\u044F \u043C\u0435\u0441\u0442\u0430!" : DEFAULT_WAIT_HINT;
+      }
+      syncWaitUI();
+      showScreen("screenWait");
+      return;
+    }
+    if (m.phase === "countdown" || m.phase === "racing" || m.phase === "arrest") {
+      if (m.phase === "countdown" && prevPhase !== "countdown") {
+        myState.localTaps = 0;
+        myState.localTapTimes = [];
+      }
+      if (m.inRace === false) {
+        document.body.classList.remove("in-turbo");
+        $("#waitSquadWrap").classList.add("hidden");
+        $("#waitSquadLabel").textContent = "\u041E\u0436\u0438\u0434\u0430\u043D\u0438\u0435 \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0435\u0433\u043E \u0440\u0430\u0443\u043D\u0434\u0430";
+        if (waitHintEl) {
+          waitHintEl.textContent = "\u041F\u043E\u0433\u043E\u043D\u044F \u0443\u0436\u0435 \u0438\u0434\u0451\u0442 \u2014 \u0442\u044B \u0430\u0432\u0442\u043E\u043C\u0430\u0442\u0438\u0447\u0435\u0441\u043A\u0438 \u0432\u044B\u0439\u0434\u0435\u0448\u044C \u043D\u0430 \u0441\u0442\u0430\u0440\u0442 \u0432 \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0435\u043C \u0440\u0430\u0443\u043D\u0434\u0435!";
+        }
+        showScreen("screenWait");
+        return;
+      }
+      showScreen("screenRace");
+      $("#raceAgentName").textContent = myState.name;
+      $("#raceSquadName").textContent = m.racerName;
+      $("#statSpeed").textContent = `${m.speedKmh}`;
+      $("#statCps").textContent = `${Math.max(m.cps, getLocalCps())}`;
+      $("#statPlace").textContent = `${m.place} / ${m.totalRacers}`;
+      $("#turboFill").style.width = `${Math.round((m.inTurbo ? 1 : m.turboCharge) * 100)}%`;
+      $("#turboLabel").textContent = m.inTurbo ? "\u26A1 \u0422\u0423\u0420\u0411\u041E \u0410\u041A\u0422\u0418\u0412\u041D\u041E!" : `\u0422\u0423\u0420\u0411\u041E ${Math.round(m.turboCharge * 100)}%`;
+      document.body.classList.toggle("in-turbo", !!m.inTurbo);
+      const gasBtn2 = $("#gasBtn");
+      if (m.phase === "countdown") {
+        gasBtn2.classList.add("locked");
+        $("#gasMain").textContent = m.countdown || "3";
+        $("#gasSub").textContent = "\u041F\u0420\u0418\u0413\u041E\u0422\u041E\u0412\u042C\u0421\u042F!";
+      } else if (m.phase === "arrest") {
+        gasBtn2.classList.add("locked");
+        $("#gasMain").textContent = "\u0417\u0410\u0414\u0415\u0420\u0416\u0410\u041D!";
+        $("#gasSub").textContent = "\u041F\u0415\u0420\u0415\u0425\u0412\u0410\u0422 \u0417\u0410\u0412\u0415\u0420\u0428\u0401\u041D";
+      } else {
+        gasBtn2.classList.remove("locked");
+        $("#gasMain").textContent = m.inTurbo ? "\u26A1 \u0422\u0423\u0420\u0411\u041E!" : "\u0413\u0410\u0417! \u0416\u041C\u0418!";
+        $("#gasSub").textContent = `\u0422\u0410\u041F\u0410\u0419 \u0411\u042B\u0421\u0422\u0420\u0415\u0415 \u2022 ${m.remainingMeters} \u043C \u0434\u043E \u0446\u0435\u043B\u0438`;
+      }
+      return;
+    }
+    if (m.phase === "finished") {
+      document.body.classList.remove("in-turbo");
+      showScreen("screenFinish");
+      if (m.inRace === false) {
+        $("#finBadge").textContent = "\u0420\u0410\u0423\u041D\u0414 \u0417\u0410\u0412\u0415\u0420\u0428\u0401\u041D";
+        $("#finTitle").textContent = `\u041F\u043E\u0431\u0435\u0434\u0438\u043B: ${m.winnerName}`;
+        $("#finTaps").textContent = "0";
+        $("#finMvp").classList.add("hidden");
+        return;
+      }
+      $("#finBadge").textContent = m.isWinner ? "\u{1F3C6} \u041F\u041E\u0411\u0415\u0414\u0410!" : `\u041C\u0415\u0421\u0422\u041E #${m.place}`;
+      $("#finTitle").textContent = m.isWinner ? "\u041F\u0420\u0415\u0421\u0422\u0423\u041F\u041D\u0418\u041A \u0417\u0410\u0414\u0415\u0420\u0416\u0410\u041D!" : `\u041F\u043E\u0431\u0435\u0434\u0438\u043B: ${m.winnerName}`;
+      $("#finTaps").textContent = String(m.myTaps || myState.localTaps);
+      $("#finMvp").classList.toggle("hidden", !m.isMvp);
+      if (m.isWinner && prevPhase !== "finished") vib([80, 40, 80, 40, 200]);
+    }
+  }
   function onMessage(m) {
-    var _a;
     if (!m || !m.t) return;
     if (m.t === "lobby") {
       lobbyInfo = m;
@@ -559,6 +724,7 @@
     if (m.t === "full") {
       $("#joinErr").textContent = `\u0412 \u0440\u0435\u0436\u0438\u043C\u0435 \xAB\u041A\u0430\u0436\u0434\u044B\u0439 \u0437\u0430 \u0441\u0435\u0431\u044F\xBB \u0443\u0436\u0435 \u043C\u0430\u043A\u0441\u0438\u043C\u0443\u043C (${m.max}) \u043C\u0430\u0448\u0438\u043D!`;
       joined = false;
+      welcomed = false;
       showScreen("screenJoin");
       return;
     }
@@ -573,87 +739,64 @@
       $("#waitName").textContent = myState.name;
       $("#raceAgentName").textContent = myState.name;
       syncWaitUI();
-      if (!m.phase || m.phase === "lobby" || m.inRace === false) {
+      const activePhase = m.phase === "countdown" || m.phase === "racing" || m.phase === "arrest";
+      const alreadyActive = myState.phase === "countdown" || myState.phase === "racing" || myState.phase === "arrest";
+      if (activePhase && m.inRace !== false) {
+        showScreen("screenRace");
+      } else if ((!m.phase || m.phase === "lobby" || m.inRace === false) && !alreadyActive) {
         showScreen("screenWait");
       }
       vib(30);
       return;
     }
     if (m.t === "state") {
-      const prevPhase = myState.phase;
-      myState.phase = m.phase;
-      myState.color = m.racerColor || myState.color;
-      myState.squadId = (_a = m.squadId) != null ? _a : myState.squadId;
-      document.documentElement.style.setProperty("--accent", myState.color);
-      if (!joined) return;
-      const waitHintEl = $("#screenWait .wait-hint");
-      if (m.phase === "lobby") {
-        myState.localTaps = 0;
-        myState.localTapTimes = [];
-        document.body.classList.remove("in-turbo");
-        $("#waitSquadLabel").textContent = lobbyInfo.mode === "team" ? m.racerName : "\u041B\u0438\u0447\u043D\u0430\u044F \u043C\u0430\u0448\u0438\u043D\u0430 \u0424\u0421\u0411";
-        if (waitHintEl) {
-          waitHintEl.innerHTML = m.inRace === false ? "\u0412 \u0440\u0435\u0436\u0438\u043C\u0435 \xAB\u041A\u0430\u0436\u0434\u044B\u0439 \u0437\u0430 \u0441\u0435\u0431\u044F\xBB \u0441\u0435\u0439\u0447\u0430\u0441 \u043C\u0430\u043A\u0441\u0438\u043C\u0443\u043C 8 \u043C\u0430\u0448\u0438\u043D \u2014 \u043E\u0436\u0438\u0434\u0430\u0439 \u043E\u0441\u0432\u043E\u0431\u043E\u0436\u0434\u0435\u043D\u0438\u044F \u043C\u0435\u0441\u0442\u0430!" : DEFAULT_WAIT_HINT;
-        }
-        syncWaitUI();
-        showScreen("screenWait");
+      applyState(m);
+      return;
+    }
+    if (m.t === "snap") {
+      lobbyInfo = { mode: m.mode, teamCount: m.teamCount, squads: m.squads };
+      if (!joined) {
+        syncJoinUI();
         return;
       }
-      if (m.phase === "countdown" || m.phase === "racing" || m.phase === "arrest") {
-        if (m.phase === "countdown" && prevPhase !== "countdown") {
-          myState.localTaps = 0;
-          myState.localTapTimes = [];
-        }
-        if (m.inRace === false) {
-          document.body.classList.remove("in-turbo");
-          $("#waitSquadWrap").classList.add("hidden");
-          $("#waitSquadLabel").textContent = "\u041E\u0436\u0438\u0434\u0430\u043D\u0438\u0435 \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0435\u0433\u043E \u0440\u0430\u0443\u043D\u0434\u0430";
-          if (waitHintEl) {
-            waitHintEl.textContent = "\u041F\u043E\u0433\u043E\u043D\u044F \u0443\u0436\u0435 \u0438\u0434\u0451\u0442 \u2014 \u0442\u044B \u0430\u0432\u0442\u043E\u043C\u0430\u0442\u0438\u0447\u0435\u0441\u043A\u0438 \u0432\u044B\u0439\u0434\u0435\u0448\u044C \u043D\u0430 \u0441\u0442\u0430\u0440\u0442 \u0432 \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0435\u043C \u0440\u0430\u0443\u043D\u0434\u0435!";
-          }
-          showScreen("screenWait");
-          return;
-        }
-        showScreen("screenRace");
-        $("#raceSquadName").textContent = m.racerName;
-        $("#statSpeed").textContent = `${m.speedKmh}`;
-        $("#statCps").textContent = `${Math.max(m.cps, getLocalCps())}`;
-        $("#statPlace").textContent = `${m.place} / ${m.totalRacers}`;
-        $("#turboFill").style.width = `${Math.round((m.inTurbo ? 1 : m.turboCharge) * 100)}%`;
-        $("#turboLabel").textContent = m.inTurbo ? "\u26A1 \u0422\u0423\u0420\u0411\u041E \u0410\u041A\u0422\u0418\u0412\u041D\u041E!" : `\u0422\u0423\u0420\u0411\u041E ${Math.round(m.turboCharge * 100)}%`;
-        document.body.classList.toggle("in-turbo", !!m.inTurbo);
-        const gasBtn2 = $("#gasBtn");
-        if (m.phase === "countdown") {
-          gasBtn2.classList.add("locked");
-          $("#gasMain").textContent = m.countdown || "3";
-          $("#gasSub").textContent = "\u041F\u0420\u0418\u0413\u041E\u0422\u041E\u0412\u042C\u0421\u042F!";
-        } else if (m.phase === "arrest") {
-          gasBtn2.classList.add("locked");
-          $("#gasMain").textContent = "\u0417\u0410\u0414\u0415\u0420\u0416\u0410\u041D!";
-          $("#gasSub").textContent = "\u041F\u0415\u0420\u0415\u0425\u0412\u0410\u0422 \u0417\u0410\u0412\u0415\u0420\u0428\u0401\u041D";
-        } else {
-          gasBtn2.classList.remove("locked");
-          $("#gasMain").textContent = m.inTurbo ? "\u26A1 \u0422\u0423\u0420\u0411\u041E!" : "\u0413\u0410\u0417! \u0416\u041C\u0418!";
-          $("#gasSub").textContent = `\u0422\u0410\u041F\u0410\u0419 \u0411\u042B\u0421\u0422\u0420\u0415\u0415 \u2022 ${m.remainingMeters} \u043C \u0434\u043E \u0446\u0435\u043B\u0438`;
-        }
-        return;
+      const me = m.players ? m.players[cid] : null;
+      if (me) {
+        welcomed = true;
+        clearInterval(helloTimer);
+      } else if (Date.now() - lastRehelloAt > 1500) {
+        sendHelloOnce();
       }
-      if (m.phase === "finished") {
-        document.body.classList.remove("in-turbo");
-        showScreen("screenFinish");
-        if (m.inRace === false) {
-          $("#finBadge").textContent = "\u0420\u0410\u0423\u041D\u0414 \u0417\u0410\u0412\u0415\u0420\u0428\u0401\u041D";
-          $("#finTitle").textContent = `\u041F\u043E\u0431\u0435\u0434\u0438\u043B: ${m.winnerName}`;
-          $("#finTaps").textContent = "0";
-          $("#finMvp").classList.add("hidden");
-          return;
-        }
-        $("#finBadge").textContent = m.isWinner ? "\u{1F3C6} \u041F\u041E\u0411\u0415\u0414\u0410!" : `\u041C\u0415\u0421\u0422\u041E #${m.place}`;
-        $("#finTitle").textContent = m.isWinner ? "\u041F\u0420\u0415\u0421\u0422\u0423\u041F\u041D\u0418\u041A \u0417\u0410\u0414\u0415\u0420\u0416\u0410\u041D!" : `\u041F\u043E\u0431\u0435\u0434\u0438\u043B: ${m.winnerName}`;
-        $("#finTaps").textContent = String(m.myTaps || myState.localTaps);
-        $("#finMvp").classList.toggle("hidden", !m.isMvp);
-        if (m.isWinner && prevPhase !== "finished") vib([80, 40, 80, 40, 200]);
+      const racers = Array.isArray(m.racers) ? m.racers : [];
+      let r = null;
+      if (me && me.rid) {
+        r = racers.find((x) => x.id === me.rid) || null;
+      } else if (!me && m.mode === "team") {
+        const sq = typeof myState.squadId === "number" ? myState.squadId : 0;
+        r = racers.find((x) => x.sq === sq) || racers[0] || null;
       }
+      const inRace = me ? !!r : m.mode === "team" ? !!r : false;
+      const isWinner = !!(m.winnerId && r && m.winnerId === r.id);
+      applyState({
+        phase: m.phase,
+        mode: m.mode,
+        inRace,
+        countdown: m.countdown,
+        speedKmh: r ? r.sp : 0,
+        cps: me ? me.cps : 0,
+        racerCps: r ? r.cps : 0,
+        turboCharge: r ? r.tc : 0,
+        inTurbo: !!(r && r.tb),
+        place: r ? r.pl : 1,
+        totalRacers: m.totalRacers || racers.length || 1,
+        remainingMeters: r ? r.rem : m.dist || 0,
+        myTaps: me ? me.t : myState.localTaps,
+        racerName: r ? r.n : myState.name,
+        racerColor: r ? r.c : myState.color,
+        squadId: me ? me.sq : myState.squadId,
+        winnerName: m.winnerName || "",
+        isWinner,
+        isMvp: !!(me && me.mvp)
+      });
     }
   }
   function getLocalCps() {
@@ -669,6 +812,7 @@
     if (val.length >= 4 && val !== room) {
       room = val;
       connected = false;
+      welcomed = false;
       $("#roomBadge").textContent = "\u041A\u041E\u041C\u041D\u0410\u0422\u0410 " + room;
       $("#joinErr").textContent = "";
       connectPeer();
@@ -688,11 +832,15 @@
       connectPeer();
     }
     const name = ($("#nameInput").value || "").trim().slice(0, 18) || "\u0410\u0433\u0435\u043D\u0442 007";
-    localStorage.setItem("fsbc-name", name);
+    try {
+      localStorage.setItem("fsbc-name", name);
+    } catch (_) {
+    }
     myState.name = name;
     joined = true;
-    if (connected) {
-      send({ t: "hello", cid, name, squadId: selectedSquad });
+    welcomed = false;
+    if (conn && !conn.closed) {
+      announce();
     } else {
       connectPeer();
     }
@@ -701,6 +849,30 @@
   });
   var gasBtn = $("#gasBtn");
   var fxLayer = $("#tapFx");
+  var pendingTaps = 0;
+  var tapFlushTimer = 0;
+  var lastTapSendAt = 0;
+  function flushTaps() {
+    clearTimeout(tapFlushTimer);
+    tapFlushTimer = 0;
+    if (pendingTaps <= 0) return;
+    const n = Math.min(pendingTaps, 10);
+    pendingTaps -= n;
+    lastTapSendAt = performance.now();
+    send({ t: "tap", n });
+    if (pendingTaps > 0) {
+      tapFlushTimer = setTimeout(flushTaps, 110);
+    }
+  }
+  function queueTap() {
+    pendingTaps++;
+    const since = performance.now() - lastTapSendAt;
+    if (!tapFlushTimer && since >= 110) {
+      flushTaps();
+    } else if (!tapFlushTimer) {
+      tapFlushTimer = setTimeout(flushTaps, Math.max(20, 110 - since));
+    }
+  }
   function spawnRipple(clientX, clientY) {
     const rect = gasBtn.getBoundingClientRect();
     const x = clientX ? clientX - rect.left : rect.width / 2;
@@ -732,7 +904,7 @@
     setTimeout(() => gasBtn.classList.remove("pressed"), 85);
     spawnRipple(e.clientX, e.clientY);
     vib(15);
-    send({ t: "tap", n: 1 });
+    queueTap();
   });
   if (qs.get("preview") === "race") {
     joined = true;

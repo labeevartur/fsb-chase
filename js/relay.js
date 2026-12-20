@@ -60,18 +60,25 @@ class BrokerSocket {
     this.clientId = clientId;
     this.owner = owner;
     this.ws = null;
+    this.connAcked = false;
     this.ready = false;
     this.closed = false;
     this.buf = new Uint8Array(0);
     this.packetId = 1;
     this.retry = 1000;
     this.pingTimer = 0;
+    this.subFallbackTimer = 0;
+    this.reconnectTimer = 0;
+    this.pokeTimer = 0;
     this.lastRecv = 0;
     this.connect();
   }
 
   connect() {
     if (this.closed) return;
+    clearTimeout(this.reconnectTimer);
+    clearTimeout(this.subFallbackTimer);
+    clearTimeout(this.pokeTimer);
     let ws;
     try {
       ws = new WebSocket(this.url, ['mqtt']);
@@ -80,6 +87,7 @@ class BrokerSocket {
       return;
     }
     this.ws = ws;
+    this.connAcked = false;
     this.ready = false;
     this.buf = new Uint8Array(0);
     ws.binaryType = 'arraybuffer';
@@ -91,6 +99,7 @@ class BrokerSocket {
     };
     ws.onmessage = (e) => {
       this.lastRecv = Date.now();
+      clearTimeout(this.pokeTimer);
       const chunk = new Uint8Array(e.data);
       const merged = new Uint8Array(this.buf.length + chunk.length);
       merged.set(this.buf, 0);
@@ -102,9 +111,12 @@ class BrokerSocket {
     ws.onerror = () => {};
     ws.onclose = () => {
       clearTimeout(openTimeout);
+      clearTimeout(this.subFallbackTimer);
+      clearTimeout(this.pokeTimer);
       clearInterval(this.pingTimer);
       if (this.ws !== ws) return;
       const wasReady = this.ready;
+      this.connAcked = false;
       this.ready = false;
       if (wasReady) this.owner.onBrokerChange();
       this.scheduleReconnect();
@@ -113,9 +125,37 @@ class BrokerSocket {
 
   scheduleReconnect() {
     if (this.closed) return;
+    clearTimeout(this.reconnectTimer);
     const wait = this.retry;
     this.retry = Math.min(this.retry * 1.7, 8000);
-    setTimeout(() => this.connect(), wait);
+    this.reconnectTimer = setTimeout(() => this.connect(), wait);
+  }
+
+  poke() {
+    if (this.closed) return;
+    if (!this.ws || this.ws.readyState >= 2) {
+      this.retry = 1000;
+      this.connect();
+      return;
+    }
+    if (this.ready && Date.now() - this.lastRecv > 8000) {
+      const sentAt = Date.now();
+      this.raw(new Uint8Array([0xc0, 0x00]));
+      clearTimeout(this.pokeTimer);
+      this.pokeTimer = setTimeout(() => {
+        if (!this.closed && this.ready && this.lastRecv < sentAt) {
+          try { if (this.ws) this.ws.close(); } catch (_) {}
+        }
+      }, 3000);
+    }
+  }
+
+  markReady() {
+    if (this.ready || !this.connAcked) return;
+    clearTimeout(this.subFallbackTimer);
+    this.ready = true;
+    this.retry = 1000;
+    this.owner.onBrokerChange();
   }
 
   parse() {
@@ -123,12 +163,18 @@ class BrokerSocket {
     while (buf.length >= 2) {
       let mult = 1, len = 0, i = 1, b;
       do {
-        if (i >= buf.length) return;
+        if (i >= buf.length) {
+          this.buf = buf;
+          return;
+        }
         b = buf[i++];
         len += (b & 127) * mult;
         mult *= 128;
       } while (b & 128);
-      if (buf.length < i + len) return;
+      if (buf.length < i + len) {
+        this.buf = buf;
+        return;
+      }
       const type = buf[0] >> 4;
       const flags = buf[0] & 15;
       const body = buf.subarray(i, i + len);
@@ -141,9 +187,15 @@ class BrokerSocket {
   handle(type, flags, body) {
     if (type === 2) { // CONNACK
       if (body[1] === 0) {
-        this.ready = true;
+        this.connAcked = true;
         this.retry = 1000;
-        this.subscribe(this.owner.topics);
+        if (this.owner.topics.length) {
+          this.raw(subscribePacket(this.packetId++, this.owner.topics));
+          clearTimeout(this.subFallbackTimer);
+          this.subFallbackTimer = setTimeout(() => this.markReady(), 600);
+        } else {
+          this.markReady();
+        }
         clearInterval(this.pingTimer);
         this.pingTimer = setInterval(() => {
           if (Date.now() - this.lastRecv > 45000) {
@@ -152,10 +204,11 @@ class BrokerSocket {
           }
           this.raw(new Uint8Array([0xc0, 0x00]));
         }, 15000);
-        this.owner.onBrokerChange();
       } else {
         try { this.ws.close(); } catch (_) {}
       }
+    } else if (type === 9) { // SUBACK
+      this.markReady();
     } else if (type === 3) { // PUBLISH
       const qos = (flags >> 1) & 3;
       const tlen = (body[0] << 8) | body[1];
@@ -168,7 +221,7 @@ class BrokerSocket {
   }
 
   subscribe(topics) {
-    if (!this.ready || !topics.length) return;
+    if (!this.connAcked || !topics.length) return;
     this.raw(subscribePacket(this.packetId++, topics));
   }
 
@@ -184,6 +237,9 @@ class BrokerSocket {
 
   close() {
     this.closed = true;
+    clearTimeout(this.reconnectTimer);
+    clearTimeout(this.subFallbackTimer);
+    clearTimeout(this.pokeTimer);
     clearInterval(this.pingTimer);
     try { if (this.ws) this.ws.close(); } catch (_) {}
   }
@@ -222,6 +278,11 @@ export class Relay extends Emitter {
       this.topics = [`${this.base()}/all`, `${this.base()}/to/${this.cid}`];
     }
     for (const s of this.sockets || []) s.subscribe(this.topics);
+  }
+
+  poke() {
+    if (this.destroyed) return;
+    for (const s of this.sockets) s.poke();
   }
 
   onBrokerChange() {
@@ -309,16 +370,16 @@ export function createHostRelay(room) {
     link.lastSeen = Date.now();
     if (env.m && env.m.t !== 'ping') link.emit('data', env.m);
   });
-  // Телефоны, которые давно молчат, считаются отключившимися
+  // Телефоны, которые долго молчат (45 с), считаются отключившимися
   const sweeper = setInterval(() => {
     const now = Date.now();
     for (const [cid, link] of [...links]) {
-      if (now - link.lastSeen > 15000) {
+      if (now - link.lastSeen > 45000) {
         links.delete(cid);
         link.close();
       }
     }
-  }, 3000);
+  }, 5000);
   relay.broadcast = (msg) => relay.publish(`${relay.base()}/all`, { f: 'host', m: msg });
   const origDestroy = relay.destroy.bind(relay);
   relay.destroy = () => { clearInterval(sweeper); origDestroy(); };
@@ -339,6 +400,9 @@ export class ClientLink extends Emitter {
       this.sendRaw({ t: 'ping' });
       this.emit('server');
     });
+    this.relay.on('resubscribe', () => {
+      this.sendRaw({ t: 'ping' });
+    });
     this.relay.on('offline', () => this.emit('server-lost'));
     this.relay.on('message', (topic, env) => {
       if (env.f !== 'host' || !env.m) return;
@@ -352,18 +416,23 @@ export class ClientLink extends Emitter {
     this.pingTimer = setInterval(() => {
       if (this.closed) return;
       this.sendRaw({ t: 'ping' });
-      if (this.open && Date.now() - this.lastHostMsg > 10000) {
+      if (this.open && Date.now() - this.lastHostMsg > 15000) {
         this.open = false;
         this.emit('host-lost');
       }
     }, 3000);
   }
   get serverOnline() { return this.relay.online; }
+  poke() {
+    if (this.closed) return;
+    this.relay.poke();
+    this.sendRaw({ t: 'ping' });
+  }
   sendRaw(msg) {
     return this.relay.publish(`${this.relay.base()}/up`, { f: 'client', c: this.cid, m: msg });
   }
   send(msg) {
-    if (!this.open && msg.t !== 'peek' && msg.t !== 'hello') return;
+    if (!this.open && !this.serverOnline && msg.t !== 'peek' && msg.t !== 'hello') return;
     this.sendRaw(msg);
   }
   setRoom(room) { this.relay.setRoom(room); this.open = false; this.lastHostMsg = 0; }

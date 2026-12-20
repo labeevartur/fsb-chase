@@ -355,7 +355,7 @@ export class ChaseGame {
     const r = this.getRacerForPlayer(playerId);
     if (!r) return false;
 
-    const taps = clamp(Number(count) || 1, 1, 4);
+    const taps = clamp(Number(count) || 1, 1, 10);
     const now = performance.now();
 
     for (let i = 0; i < taps; i++) {
