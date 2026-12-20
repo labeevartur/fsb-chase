@@ -145,7 +145,7 @@ function sendHelloOnce() {
   lastRehelloAt = Date.now();
   conn.sendRaw({
     t: 'hello',
-    v: 10,
+    v: 11,
     cid,
     name: myState.name,
     squadId: welcomed ? myState.squadId : selectedSquad,

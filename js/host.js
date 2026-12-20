@@ -92,7 +92,7 @@ window.__renderer = renderer;
 const PUBLIC_PLAY_URL = 'https://labeevartur.github.io/fsb-chase/play.html';
 
 function playUrl() {
-  return PUBLIC_PLAY_URL + '?v=10&room=' + room + '&mode=' + game.mode;
+  return PUBLIC_PLAY_URL + '?v=11&room=' + room + '&mode=' + game.mode;
 }
 
 function drawQR(canvas, text) {
@@ -146,9 +146,11 @@ function showRoom() {
 }
 
 let peerRetryTimer = 0;
+let hostConnectTimer = 0;
 
 function startPeer() {
   clearTimeout(peerRetryTimer);
+  clearTimeout(hostConnectTimer);
   showRoom();
   setNet('wait', 'Подключение к серверу…');
   try { if (peer) peer.destroy(); } catch (_) {}
@@ -157,8 +159,14 @@ function startPeer() {
   modernClients.clear();
 
   const p = (peer = createHostRelay(room));
+  hostConnectTimer = setTimeout(() => {
+    if (peer === p && !p.online) {
+      setNet('bad', 'Нет связи с сервером — переподключаемся…');
+    }
+  }, 10000);
   p.on('online', () => {
     if (peer !== p) return;
+    clearTimeout(hostConnectTimer);
     setNet('ok', 'Онлайн • сервер подключён');
     broadcastSnap();
   });

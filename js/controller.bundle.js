@@ -12,8 +12,9 @@
 
   // js/relay.js
   var RELAY_BROKERS = [
-    "wss://broker.emqx.io:8084/mqtt",
-    "wss://broker.hivemq.com:8884/mqtt"
+    { url: "wss://public.cloud.shiftr.io", username: "public", password: "public" },
+    { url: "wss://broker.emqx.io:8084/mqtt" },
+    { url: "wss://broker.hivemq.com:8884/mqtt" }
   ];
   var TOPIC_ROOT = "fsbc/v2";
   var enc = new TextEncoder();
@@ -32,16 +33,25 @@
     const b = enc.encode(str);
     return [b.length >> 8, b.length & 255, ...b];
   }
-  function connectPacket(clientId, keepalive) {
+  function connectPacket(clientId, keepalive, username, password) {
+    let flags = 2;
+    const payload = [...utf8Field(clientId)];
+    if (username) {
+      flags |= 128;
+      payload.push(...utf8Field(username));
+    }
+    if (password) {
+      flags |= 64;
+      payload.push(...utf8Field(password));
+    }
     const body = [
       ...utf8Field("MQTT"),
       4,
       // уровень протокола 3.1.1
-      2,
-      // clean session
+      flags,
       keepalive >> 8,
       keepalive & 255,
-      ...utf8Field(clientId)
+      ...payload
     ];
     return new Uint8Array([16, ...encodeLength(body.length), ...body]);
   }
@@ -59,8 +69,11 @@
     return new Uint8Array([48, ...encodeLength(body.length), ...body]);
   }
   var BrokerSocket = class {
-    constructor(url, clientId, owner) {
-      this.url = url;
+    constructor(spec, clientId, owner) {
+      const cfg = typeof spec === "string" ? { url: spec } : spec;
+      this.url = cfg.url;
+      this.username = cfg.username || "";
+      this.password = cfg.password || "";
       this.clientId = clientId;
       this.owner = owner;
       this.ws = null;
@@ -104,7 +117,7 @@
       }, 8e3);
       ws.onopen = () => {
         try {
-          ws.send(connectPacket(this.clientId, 30));
+          ws.send(connectPacket(this.clientId, 30, this.username, this.password));
         } catch (_) {
         }
       };
@@ -295,8 +308,8 @@
       this.destroyed = false;
       this.online = false;
       this.setRoom(room2);
-      const idBase = "fsbc-" + this.cid.replace(/[^a-zA-Z0-9]/g, "").slice(0, 16) + "-" + Math.random().toString(36).slice(2, 8);
-      this.sockets = RELAY_BROKERS.map((url, i) => new BrokerSocket(url, idBase + "-" + i, this));
+      const idBase = "fsbc-" + this.cid.replace(/[^a-zA-Z0-9]/g, "").slice(0, 10) + "-" + Math.random().toString(36).slice(2, 7);
+      this.sockets = RELAY_BROKERS.map((spec, i) => new BrokerSocket(spec, idBase + "-" + i, this));
     }
     base() {
       return `${TOPIC_ROOT}/${this.room}`;
@@ -572,7 +585,7 @@
     lastRehelloAt = Date.now();
     conn.sendRaw({
       t: "hello",
-      v: 10,
+      v: 11,
       cid,
       name: myState.name,
       squadId: welcomed ? myState.squadId : selectedSquad
