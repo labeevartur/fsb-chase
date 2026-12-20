@@ -201,10 +201,91 @@ html, body {
 .net-pill.bad { border-color: rgba(239, 68, 68, 0.45); color: #fecaca; }
 
 .qr-frame {
+  position: relative;
+  display: block;
   padding: 12px;
   background: #ffffff;
+  border: 0;
   border-radius: 16px;
   box-shadow: 0 0 28px rgba(56, 189, 248, 0.28);
+  cursor: zoom-in;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+.qr-frame:hover {
+  transform: scale(1.03);
+  box-shadow: 0 0 40px rgba(56, 189, 248, 0.55);
+}
+.qr-zoom-btn {
+  width: 100%;
+  max-width: 260px;
+}
+
+/* Увеличенный QR-код */
+.qr-big {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(8px, 1.6vh, 18px);
+  padding: 16px;
+  background: #030712;
+  cursor: zoom-out;
+}
+.qr-big-close {
+  position: absolute;
+  top: 16px;
+  right: 18px;
+  font-size: 15px;
+}
+.qr-big-title {
+  font-family: 'Unbounded', sans-serif;
+  font-size: clamp(18px, 3.4vmin, 42px);
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  color: #e0f2fe;
+  text-align: center;
+}
+.qr-big-box {
+  width: min(68vmin, calc(100vw - 32px));
+  height: min(68vmin, calc(100vw - 32px));
+  padding: clamp(10px, 2vmin, 24px);
+  background: #fff;
+  border-radius: clamp(14px, 2.4vmin, 28px);
+  box-shadow: 0 0 60px rgba(56, 189, 248, 0.45);
+  box-sizing: border-box;
+}
+#qrBigCanvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+}
+.qr-big-room {
+  font-family: 'Unbounded', sans-serif;
+  font-size: clamp(16px, 2.8vmin, 34px);
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #cbd5e1;
+}
+.qr-big-room b {
+  color: var(--cyan);
+  letter-spacing: 0.16em;
+}
+.qr-big-url {
+  max-width: 92vw;
+  font-size: clamp(12px, 1.8vmin, 20px);
+  color: var(--muted);
+  text-align: center;
+  word-break: break-all;
+}
+.qr-big-hint {
+  font-size: clamp(12px, 1.6vmin, 18px);
+  font-weight: 600;
+  color: #94a3b8;
+  text-align: center;
 }
 #qrCanvas {
   display: block;
@@ -706,4 +787,25 @@ html, body {
     padding: 20px 16px;
   }
   .win-title { font-size: 22px; }
+}
+
+@media (max-width: 960px) {
+  .top-actions #btnQrTop { padding: 6px 8px; font-size: 11px; }
+}
+@media (max-width: 600px) and (orientation: portrait) {
+  .qr-big { gap: 12px; }
+  .qr-big-box {
+    width: min(88vw, 62vh);
+    height: min(88vw, 62vh);
+  }
+}
+
+@media (max-width: 600px) {
+  .topbar { padding: 0 10px; gap: 6px; }
+  .brand { min-width: 0; flex-shrink: 1; }
+  .brand-title { font-size: 12px; white-space: nowrap; }
+  .brand-sub { display: none; }
+  .top-actions { gap: 5px; }
+  .top-actions .btn-ghost { padding: 7px 9px; font-size: 15px; }
+  .top-actions .btn-label { display: none; }
 }

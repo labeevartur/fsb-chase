@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Операция «Перехват» — Гонки за преступником</title>
   <link rel="stylesheet" href="fonts/fonts.css" />
-  <link rel="stylesheet" href="css/host.css?v=4" />
+  <link rel="stylesheet" href="css/host.css?v=5" />
 </head>
 <body data-phase="lobby">
   <div class="stage-wrap">
@@ -29,8 +29,9 @@
     </div>
 
     <div class="top-actions">
-      <button id="btnMute" class="btn-ghost" type="button">🔊 Звук вкл (M)</button>
-      <button id="btnFull" class="btn-ghost" type="button">⛶ Экран (F)</button>
+      <button id="btnMute" class="btn-ghost" type="button"><span id="muteIcon">🔊</span><span class="btn-label" id="muteLabel"> Звук вкл (M)</span></button>
+      <button id="btnQrTop" class="btn-ghost" type="button" title="Показать QR-код крупно">🔍<span class="btn-label"> QR-код (Q)</span></button>
+      <button id="btnFull" class="btn-ghost" type="button">⛶<span class="btn-label"> Экран (F)</span></button>
     </div>
   </header>
 
@@ -43,9 +44,10 @@
           <span class="net-text">Подключение…</span>
         </div>
 
-        <div class="qr-frame">
-          <canvas id="qrCanvas" width="248" height="248"></canvas>
-        </div>
+        <button id="qrFrame" class="qr-frame" type="button" title="Нажмите, чтобы увеличить QR-код" aria-label="Увеличить QR-код">
+          <canvas id="qrCanvas" width="496" height="496"></canvas>
+        </button>
+        <button id="btnQrZoom" class="btn-sec qr-zoom-btn" type="button">🔍 Увеличить QR-код (Q)</button>
 
         <div class="room-box">
           <span class="room-lbl">КОД КОМНАТЫ</span>
@@ -137,8 +139,20 @@
     </div>
   </section>
 
+  <!-- Увеличенный QR-код на весь экран -->
+  <div id="qrBig" class="qr-big hidden" role="dialog" aria-modal="true" aria-label="Увеличенный QR-код">
+    <button id="btnQrClose" class="btn-ghost qr-big-close" type="button">✕ Закрыть (Esc)</button>
+    <div class="qr-big-title">СКАНИРУЙТЕ QR-КОД И ЖМИТЕ «ГАЗ!»</div>
+    <div class="qr-big-box">
+      <canvas id="qrBigCanvas" width="1024" height="1024"></canvas>
+    </div>
+    <div class="qr-big-room">КОД КОМНАТЫ: <b id="qrBigRoom">----</b></div>
+    <div id="qrBigUrl" class="qr-big-url"></div>
+    <div class="qr-big-hint">Нажмите в любом месте, Q или Esc, чтобы закрыть</div>
+  </div>
+
   <script src="vendor/qrcode.js"></script>
   <script src="vendor/peerjs.min.js"></script>
-  <script type="module" src="js/host.js?v=4"></script>
+  <script type="module" src="js/host.js?v=5"></script>
 </body>
 </html>

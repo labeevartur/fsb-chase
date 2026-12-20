@@ -94,7 +94,7 @@ function drawQR(canvas, text) {
   qr.make();
   const n = qr.getModuleCount();
   const margin = 2;
-  const size = canvas.width;
+  const size = Math.min(canvas.width, canvas.height);
   const cell = size / (n + margin * 2);
   const ctx = canvas.getContext('2d');
   ctx.fillStyle = '#ffffff';
@@ -125,8 +125,11 @@ function showRoom() {
   sessionStorage.setItem('fsbc-room', room);
   const url = playUrl();
   drawQR($('#qrCanvas'), url);
+  drawQR($('#qrBigCanvas'), url);
   $('#roomCode').textContent = room;
+  $('#qrBigRoom').textContent = room;
   $('#roomUrl').textContent = url.replace(/^https?:\/\//, '');
+  $('#qrBigUrl').textContent = url.replace(/^https?:\/\//, '');
   const u = new URL(location.href);
   u.searchParams.set('room', room);
   history.replaceState(null, '', u);
@@ -604,10 +607,30 @@ $('#btnHudLobby').addEventListener('click', () => {
 
 function toggleMute() {
   sfx.setMuted(!sfx.muted);
-  const label = sfx.muted ? '🔇 Звук выкл (M)' : '🔊 Звук вкл (M)';
-  $('#btnMute').textContent = label;
+  $('#muteIcon').textContent = sfx.muted ? '🔇' : '🔊';
+  $('#muteLabel').textContent = sfx.muted ? ' Звук выкл (M)' : ' Звук вкл (M)';
 }
 $('#btnMute').addEventListener('click', toggleMute);
+
+// ---------- Увеличение QR-кода ----------
+let qrBigOpen = false;
+function setQrBig(on) {
+  qrBigOpen = !!on;
+  const el = $('#qrBig');
+  el.classList.toggle('hidden', !qrBigOpen);
+  if (qrBigOpen) {
+    drawQR($('#qrBigCanvas'), playUrl());
+    $('#qrBigRoom').textContent = room;
+    $('#qrBigUrl').textContent = playUrl().replace(/^https?:\/\//, '');
+  }
+}
+function toggleQrBig() { setQrBig(!qrBigOpen); }
+
+$('#qrFrame').addEventListener('click', () => setQrBig(true));
+$('#btnQrZoom').addEventListener('click', () => setQrBig(true));
+$('#btnQrTop').addEventListener('click', () => setQrBig(true));
+$('#btnQrClose').addEventListener('click', (e) => { e.stopPropagation(); setQrBig(false); });
+$('#qrBig').addEventListener('click', () => setQrBig(false));
 
 function toggleFullscreen() {
   if (!document.fullscreenElement) {
@@ -622,6 +645,9 @@ window.addEventListener('keydown', (e) => {
   if (e.repeat) return;
   if (e.target && ['INPUT', 'TEXTAREA'].includes(e.target.tagName)) return;
 
+  if (e.code === 'KeyQ') { e.preventDefault(); toggleQrBig(); return; }
+  if (qrBigOpen && e.code === 'Escape') { e.preventDefault(); setQrBig(false); return; }
+  if (qrBigOpen && e.code === 'Space') { e.preventDefault(); setQrBig(false); return; }
   if (e.code === 'KeyF') { toggleFullscreen(); return; }
   if (e.code === 'KeyM') { toggleMute(); return; }
   if (e.code === 'KeyB' && game.phase === 'lobby') { sfx.unlock(); game.addBot(); return; }
