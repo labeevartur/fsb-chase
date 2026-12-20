@@ -449,7 +449,19 @@ if (qs.get('preview') === 'race') {
 } else {
   syncJoinUI();
   showScreen('screenJoin');
-  if (room) connectPeer();
+  if (room) {
+    connectPeer();
+    // После сканирования QR-кода гость сразу входит в игру без лишних нажатий
+    if (qs.get('autojoin') !== '0') {
+      const name = (savedName || '').trim().slice(0, 18) || ('Агент ' + String(Math.floor(100 + Math.random() * 900)));
+      myState.name = name;
+      $('#nameInput').value = name;
+      joined = true;
+      $('#waitName').textContent = name;
+      showScreen('screenWait');
+      announce();
+    }
+  }
 }
 
 window.__ctrl = { getState: () => myState, showScreen };

@@ -82,10 +82,12 @@ window.__game = game;
 window.__renderer = renderer;
 
 // ---------- QR-код и PeerJS ----------
+// QR-код всегда ведёт на опубликованную страницу пульта в интернете,
+// даже если проектор открыт с ноутбука как файл или через localhost.
+const PUBLIC_PLAY_URL = 'https://labeevartur.github.io/fsb-chase/play.html';
+
 function playUrl() {
-  let base = location.origin + location.pathname.replace(/index\.html?$/, '');
-  if (!base.endsWith('/')) base += '/';
-  return base + 'play.html?room=' + room + '&mode=' + game.mode;
+  return PUBLIC_PLAY_URL + '?room=' + room + '&mode=' + game.mode;
 }
 
 function drawQR(canvas, text) {
