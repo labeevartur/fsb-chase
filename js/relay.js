@@ -396,6 +396,7 @@ export class ClientLink extends Emitter {
     this.open = false;
     this.closed = false;
     this.lastHostMsg = 0;
+    this.lastHostSeq = new Map();
     this.relay.on('online', () => {
       this.sendRaw({ t: 'ping' });
       this.emit('server');
@@ -406,6 +407,19 @@ export class ClientLink extends Emitter {
     this.relay.on('offline', () => this.emit('server-lost'));
     this.relay.on('message', (topic, env) => {
       if (env.f !== 'host' || !env.m) return;
+      // Отбрасываем устаревшие состояния от той же сессии хоста (при рассинхроне двух брокеров)
+      const sid = typeof env.s === 'string' ? env.s : '';
+      const seq = typeof env.n === 'number' ? env.n : 0;
+      const mt = env.m.t;
+      if ((mt === 'snap' || mt === 'state' || mt === 'lobby') && sid && seq > 0) {
+        const prev = this.lastHostSeq.get(sid) || 0;
+        if (seq < prev) return;
+        this.lastHostSeq.set(sid, seq);
+        if (this.lastHostSeq.size > 32) {
+          const oldest = this.lastHostSeq.keys().next().value;
+          this.lastHostSeq.delete(oldest);
+        }
+      }
       this.lastHostMsg = Date.now();
       if (!this.open) {
         this.open = true;
@@ -435,7 +449,7 @@ export class ClientLink extends Emitter {
     if (!this.open && !this.serverOnline && msg.t !== 'peek' && msg.t !== 'hello') return;
     this.sendRaw(msg);
   }
-  setRoom(room) { this.relay.setRoom(room); this.open = false; this.lastHostMsg = 0; }
+  setRoom(room) { this.relay.setRoom(room); this.open = false; this.lastHostMsg = 0; this.lastHostSeq.clear(); }
   close() {
     if (this.closed) return;
     this.closed = true;

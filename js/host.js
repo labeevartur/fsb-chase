@@ -15,6 +15,7 @@ const sfx = new Sfx();
 const renderer = new ChaseRenderer($('#stage'));
 const conns = new Map(); // playerId -> DataConnection
 const peekConns = new Set(); // DataConnections on join screen before hello
+const modernClients = new Set(); // playerIds с пультом v10+ (понимают snap)
 
 let peer = null;
 let savedRoom = ''; try { savedRoom = sessionStorage.getItem('fsbc-room') || ''; } catch (_) {}
@@ -91,7 +92,7 @@ window.__renderer = renderer;
 const PUBLIC_PLAY_URL = 'https://labeevartur.github.io/fsb-chase/play.html';
 
 function playUrl() {
-  return PUBLIC_PLAY_URL + '?v=9&room=' + room + '&mode=' + game.mode;
+  return PUBLIC_PLAY_URL + '?v=10&room=' + room + '&mode=' + game.mode;
 }
 
 function drawQR(canvas, text) {
@@ -153,6 +154,7 @@ function startPeer() {
   try { if (peer) peer.destroy(); } catch (_) {}
   conns.clear();
   peekConns.clear();
+  modernClients.clear();
 
   const p = (peer = createHostRelay(room));
   p.on('online', () => {
@@ -264,9 +266,19 @@ function broadcastSnap() {
   }
 }
 
-// Разовая отправка персонального state при смене фазы (для совместимости со старым кэшем пульта)
+// Отправка персонального state при смене фазы (и периодически для старого кэша пульта без snap)
+let lastLegacyStateAt = 0;
 function notifyPlayersState() {
+  lastLegacyStateAt = Date.now();
   for (const [pid, c] of conns.entries()) {
+    const p = game.players.get(pid);
+    if (p && c && c.open) sendConn(c, stateForPlayer(p));
+  }
+}
+function notifyLegacyPlayersState() {
+  lastLegacyStateAt = Date.now();
+  for (const [pid, c] of conns.entries()) {
+    if (modernClients.has(pid)) continue;
     const p = game.players.get(pid);
     if (p && c && c.open) sendConn(c, stateForPlayer(p));
   }
@@ -337,6 +349,7 @@ function handleConn(c) {
       const old = conns.get(pid);
       if (old && old !== c) { try { old.close(); } catch (_) {} }
       conns.set(pid, c);
+      if (Number(msg.v) >= 10) modernClients.add(pid);
 
       const squadId = typeof msg.squadId === 'number' ? msg.squadId : null;
       const p = game.addPlayer({ id: pid, name: msg.name, squadId, isBot: false });
@@ -391,6 +404,7 @@ function handleConn(c) {
       game.registerPlayerTap(pid, msg.n || 1);
     } else if (msg.t === 'bye') {
       conns.delete(pid);
+      modernClients.delete(pid);
       game.removePlayer(pid);
     }
   });
@@ -412,11 +426,34 @@ function handleConn(c) {
 
 // Один компактный снимок состояния в общий канал: ~4.5 сообщ/с в гонке, 1 сообщ/с в лобби.
 // Это исключает перегрузку публичных брокеров при любом числе телефонов.
+let lastStepAt = performance.now();
+function stepGame(now) {
+  let elapsed = (now - lastStepAt) / 1000;
+  if (elapsed <= 0) return;
+  lastStepAt = now;
+  const maxCatchup = game.phase === 'countdown' ? 1.2 : 0.5;
+  elapsed = Math.min(elapsed, maxCatchup);
+  while (elapsed > 0.0005) {
+    const dt = Math.min(elapsed, 0.05);
+    game.step(dt, now);
+    elapsed -= dt;
+  }
+}
+
 setInterval(() => {
+  const nowPerf = performance.now();
+  // Резервный шаг симуляции: даже если вкладка проектора в фоне и requestAnimationFrame
+  // приостановлен браузером, обратный отсчёт 3–2–1 и гонка продолжают идти без зависания.
+  if (nowPerf - lastStepAt > 120) {
+    stepGame(nowPerf);
+  }
   const active = game.phase === 'countdown' || game.phase === 'racing' || game.phase === 'arrest';
   const interval = active ? 220 : 1000;
   if (Date.now() - lastSnapAt >= interval) {
     broadcastSnap();
+  }
+  if (active && Date.now() - lastLegacyStateAt >= 900) {
+    notifyLegacyPlayersState();
   }
   const now = performance.now();
   for (const [pid, c] of [...conns.entries()]) {
@@ -727,11 +764,11 @@ let lastT = performance.now();
 let lastHudT = 0;
 
 function frame(now) {
-  const dt = Math.min(Math.max((now - lastT) / 1000, 0), 0.05);
+  const renderDt = Math.min(Math.max((now - lastT) / 1000, 0), 0.05);
   lastT = now;
 
-  game.step(dt, now);
-  renderer.render(game, dt);
+  stepGame(now);
+  renderer.render(game, renderDt);
 
   if (rosterDirty) {
     rosterDirty = false;

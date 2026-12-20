@@ -35,6 +35,9 @@ let lastStateAt = 0;
 let lastRenameAt = 0;
 let nameDirty = false;
 let nameSavedTimer = 0;
+let countdownStartedAt = 0;
+let countdownForcedRace = false;
+let countdownGuardTimer = 0;
 const DEFAULT_WAIT_HINT = 'Смотри на экран проектора — скоро старт погони!<br />Приготовь палец к кнопке «ГАЗ!»';
 const initialMode = qs.get('mode') === 'solo' ? 'solo' : 'team';
 let lobbyInfo = {
@@ -142,6 +145,7 @@ function sendHelloOnce() {
   lastRehelloAt = Date.now();
   conn.sendRaw({
     t: 'hello',
+    v: 10,
     cid,
     name: myState.name,
     squadId: welcomed ? myState.squadId : selectedSquad,
@@ -229,9 +233,53 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') ensureClientOnline();
 });
 
+function clearCountdownGuard() {
+  if (countdownGuardTimer) {
+    clearInterval(countdownGuardTimer);
+    countdownGuardTimer = 0;
+  }
+}
+
+function startCountdownGuard() {
+  clearCountdownGuard();
+  countdownGuardTimer = setInterval(() => {
+    if (!joined || myState.phase !== 'countdown') {
+      clearCountdownGuard();
+      return;
+    }
+    if (Date.now() - countdownStartedAt >= 4300) {
+      countdownForcedRace = true;
+      clearCountdownGuard();
+      myState.phase = 'racing';
+      const gasBtn = $('#gasBtn');
+      if (gasBtn) gasBtn.classList.remove('locked');
+      $('#gasMain').textContent = 'ГАЗ! ЖМИ!';
+      $('#gasSub').textContent = 'ТАПАЙ БЫСТРЕЕ!';
+      if (conn && !conn.closed) {
+        conn.poke();
+        if (Date.now() - lastRehelloAt > 1500) sendHelloOnce();
+      }
+    }
+  }, 400);
+}
+
 function applyState(m) {
   const prevPhase = myState.phase;
-  myState.phase = m.phase;
+  let effectivePhase = m.phase;
+  if (effectivePhase === 'countdown') {
+    if (countdownForcedRace) {
+      effectivePhase = 'racing';
+    } else if (prevPhase !== 'countdown') {
+      countdownStartedAt = Date.now();
+      startCountdownGuard();
+    }
+  } else {
+    clearCountdownGuard();
+    if (effectivePhase === 'lobby' || effectivePhase === 'finished' || effectivePhase === 'racing') {
+      countdownForcedRace = false;
+    }
+  }
+  myState.phase = effectivePhase;
   myState.color = m.racerColor || myState.color;
   if (typeof m.squadId === 'number') myState.squadId = m.squadId;
   document.documentElement.style.setProperty('--accent', myState.color);
@@ -255,8 +303,8 @@ function applyState(m) {
     return;
   }
 
-  if (m.phase === 'countdown' || m.phase === 'racing' || m.phase === 'arrest') {
-    if (m.phase === 'countdown' && prevPhase !== 'countdown') {
+  if (effectivePhase === 'countdown' || effectivePhase === 'racing' || effectivePhase === 'arrest') {
+    if (effectivePhase === 'countdown' && prevPhase !== 'countdown') {
       myState.localTaps = 0;
       myState.localTapTimes = [];
     }
@@ -281,11 +329,11 @@ function applyState(m) {
     document.body.classList.toggle('in-turbo', !!m.inTurbo);
 
     const gasBtn = $('#gasBtn');
-    if (m.phase === 'countdown') {
+    if (effectivePhase === 'countdown') {
       gasBtn.classList.add('locked');
       $('#gasMain').textContent = m.countdown || '3';
       $('#gasSub').textContent = 'ПРИГОТОВЬСЯ!';
-    } else if (m.phase === 'arrest') {
+    } else if (effectivePhase === 'arrest') {
       gasBtn.classList.add('locked');
       $('#gasMain').textContent = 'ЗАДЕРЖАН!';
       $('#gasSub').textContent = 'ПЕРЕХВАТ ЗАВЕРШЁН';
@@ -418,6 +466,12 @@ function onMessage(m) {
     const alreadyActive = myState.phase === 'countdown' || myState.phase === 'racing' || myState.phase === 'arrest';
     if (activePhase && m.inRace !== false) {
       showScreen('screenRace');
+      if (m.phase === 'racing') {
+        myState.phase = 'racing';
+        $('#gasBtn').classList.remove('locked');
+        $('#gasMain').textContent = 'ГАЗ! ЖМИ!';
+        $('#gasSub').textContent = 'ТАПАЙ БЫСТРЕЕ!';
+      }
     } else if ((!m.phase || m.phase === 'lobby' || m.inRace === false) && !alreadyActive) {
       showScreen('screenWait');
     }
@@ -563,6 +617,7 @@ function commitWaitName(showFeedback = true) {
     // Повторный hello обновляет имя и на новом, и на старом файле проектора
     send({
       t: 'hello',
+      v: 10,
       cid,
       name: raw,
       squadId: welcomed ? myState.squadId : selectedSquad,
