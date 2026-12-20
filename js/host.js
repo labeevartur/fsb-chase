@@ -1,11 +1,12 @@
 // Проектор: PeerJS WebRTC хост, QR-код, лобби, HUD и игровой цикл
-import { ChaseGame } from './game.js';
-import { ChaseRenderer } from './render.js';
-import { Sfx } from './audio.js';
+import { ChaseGame } from './game.js?v=6';
+import { ChaseRenderer } from './render.js?v=6';
+import { Sfx } from './audio.js?v=6';
 import {
-  PEER_PREFIX, PEER_OPTS, SQUADS, RACE_LENGTHS,
+  SQUADS, RACE_LENGTHS,
   makeRoomCode, cleanRoom,
-} from './shared.js';
+} from './shared.js?v=6';
+import { createHostRelay } from './relay.js?v=6';
 
 const $ = (s) => document.querySelector(s);
 const qs = new URLSearchParams(location.search);
@@ -136,80 +137,33 @@ function showRoom() {
 }
 
 let peerRetryTimer = 0;
-let peerReconnectTries = 0;
-
-function scheduleHostReconnect(ms, hard = false) {
-  clearTimeout(peerRetryTimer);
-  peerRetryTimer = setTimeout(() => {
-    if (!peer || peer.destroyed || hard || peerReconnectTries >= 2) {
-      peerReconnectTries = 0;
-      startPeer();
-      return;
-    }
-    if (peer.disconnected) {
-      peerReconnectTries++;
-      try {
-        peer.reconnect();
-      } catch (_) {
-        peerReconnectTries = 0;
-        startPeer();
-      }
-    }
-  }, ms);
-}
 
 function startPeer() {
   clearTimeout(peerRetryTimer);
   showRoom();
-  if (typeof Peer === 'undefined') {
-    setNet('bad', 'Офлайн — можно играть с ботами');
-    return;
-  }
-  setNet('wait', 'Подключение…');
+  setNet('wait', 'Подключение к серверу…');
   try { if (peer) peer.destroy(); } catch (_) {}
+  conns.clear();
+  peekConns.clear();
 
-  const p = (peer = new Peer(PEER_PREFIX + room, PEER_OPTS));
-  p.on('open', () => {
+  const p = (peer = createHostRelay(room));
+  p.on('online', () => {
     if (peer !== p) return;
-    peerReconnectTries = 0;
-    setNet('ok', 'Готов к подключению');
+    setNet('ok', 'Онлайн • сервер подключён');
+    broadcastLobby();
+  });
+  p.on('offline', () => {
+    if (peer !== p) return;
+    setNet('bad', 'Нет связи с сервером — переподключаемся…');
   });
   p.on('connection', (c) => {
     if (peer !== p) return;
     handleConn(c);
   });
-  p.on('disconnected', () => {
-    if (peer !== p) return;
-    setNet('wait', 'Переподключение…');
-    scheduleHostReconnect(1500, false);
-  });
-  p.on('close', () => {
-    if (peer !== p) return;
-    setNet('bad', 'Переподключение…');
-    scheduleHostReconnect(2500, true);
-  });
-  p.on('error', (err) => {
-    if (peer !== p) return;
-    console.warn('peer host error:', err.type, err.message);
-    if (err.type === 'unavailable-id') {
-      room = makeRoomCode(4);
-      startPeer();
-    } else if (['network', 'server-error', 'socket-error', 'socket-closed'].includes(err.type)) {
-      setNet('bad', 'Нет связи — переподключаемся…');
-      scheduleHostReconnect(3000, true);
-    } else {
-      setNet('bad', 'Офлайн — можно играть с ботами');
-    }
-  });
 }
 
 function ensureHostOnline() {
-  if (typeof Peer === 'undefined') return;
-  if (!peer || peer.destroyed) {
-    startPeer();
-  } else if (peer.disconnected) {
-    scheduleHostReconnect(250, false);
-  }
+  if (!peer || peer.destroyed) startPeer();
 }
 window.addEventListener('online', ensureHostOnline);
 document.addEventListener('visibilitychange', () => {
@@ -240,16 +194,13 @@ function sendConn(c, msg) {
 }
 
 function broadcastLobby() {
-  const payload = lobbyPayload();
-  for (const c of [...peekConns]) {
-    if (!c || c._open === false && c.peerConnection && ['closed', 'failed'].includes(c.peerConnection.connectionState)) {
-      peekConns.delete(c);
-      continue;
-    }
-    sendConn(c, payload);
-  }
-  for (const c of conns.values()) sendConn(c, payload);
+  if (peer && typeof peer.broadcast === 'function') peer.broadcast(lobbyPayload());
 }
+
+// Проектор регулярно сообщает телефонам, что комната онлайн
+setInterval(() => {
+  if (peer && peer.online) broadcastLobby();
+}, 2000);
 
 function stateForPlayer(p) {
   const r = game.getRacerForPlayer(p.id);
@@ -292,7 +243,7 @@ function broadcastState() {
       conns.delete(pid);
       continue;
     }
-    if (!c.open && c.peerConnection && ['closed', 'failed'].includes(c.peerConnection.connectionState)) {
+    if (!c.open) {
       conns.delete(pid);
       p.connected = false;
       p.lostAt = p.lostAt || performance.now();
@@ -306,10 +257,7 @@ function broadcastState() {
 function handleConn(c) {
   let pid = null;
   peekConns.add(c);
-
-  c.on('open', () => {
-    sendConn(c, lobbyPayload());
-  });
+  sendConn(c, lobbyPayload());
 
   c.on('data', (msg) => {
     if (!msg || typeof msg !== 'object') return;

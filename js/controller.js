@@ -1,14 +1,17 @@
 // Пульт на телефоне: PeerJS WebRTC клиент + огромная кнопка «ГАЗ! ЖМИ!»
-import { PEER_PREFIX, PEER_OPTS, SQUADS, cleanRoom } from './shared.js';
+import { SQUADS, cleanRoom } from './shared.js?v=6';
+import { ClientLink } from './relay.js?v=6';
 
 const $ = (s) => document.querySelector(s);
 const qs = new URLSearchParams(location.search);
 
 let room = cleanRoom(qs.get('room'));
-let cid = localStorage.getItem('fsbc-cid');
+// Идентификатор хранится отдельно для каждой вкладки, чтобы два пульта
+// в одном браузере не сливались в одного игрока; при перезагрузке вкладки он сохраняется.
+let cid = sessionStorage.getItem('fsbc-cid');
 if (!cid) {
   cid = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
-  localStorage.setItem('fsbc-cid', cid);
+  sessionStorage.setItem('fsbc-cid', cid);
 }
 
 let savedName = localStorage.getItem('fsbc-name') || '';
@@ -126,111 +129,86 @@ function send(msg) {
   }
 }
 
-let peerReady = false;
-
-function resetPeer() {
-  peerReady = false;
-  if (conn) { try { conn.close(); } catch (_) {} conn = null; }
-  if (peer) { try { peer.destroy(); } catch (_) {} peer = null; }
-}
+let helloTimer = 0;
+let hostWaitTimer = 0;
 
 function connectPeer() {
   if (!room) return;
-  if (typeof Peer === 'undefined') {
-    setConnPill('bad', 'Нет сети');
+  if (conn && !conn.closed && conn.relay.room === room) {
+    announce();
     return;
   }
-  setConnPill('wait', 'Подключение…');
-  if (peer && !peer.destroyed && peerReady && !peer.disconnected) {
-    openConn();
-    return;
-  }
-  resetPeer();
-  const p = (peer = new Peer(PEER_OPTS));
-  p.on('open', () => {
-    if (peer !== p) return;
-    peerReady = true;
-    openConn();
+  if (conn) { try { conn.close(); } catch (_) {} }
+  connected = false;
+  setConnPill('wait', 'Подключение к серверу…');
+  const c = (conn = new ClientLink({ room, cid }));
+
+  c.on('server', () => {
+    if (conn !== c) return;
+    if (!c.open) setConnPill('wait', 'Сервер онлайн • ищем проектор…');
+    announce();
   });
-  p.on('disconnected', () => {
-    if (peer !== p) return;
-    peerReady = false;
-    if (!connected) scheduleRetry(1800);
+  c.on('server-lost', () => {
+    if (conn !== c) return;
+    connected = false;
+    setConnPill('bad', 'Нет связи с сервером — переподключаемся…');
   });
-  p.on('error', (err) => {
-    if (peer !== p) return;
-    console.warn('peer client error:', err.type, err.message);
-    if (err.type === 'peer-unavailable') {
-      setConnPill('bad', 'Комната не найдена');
-      scheduleRetry(2500);
-    } else if (err.type === 'network' || err.type === 'server-error' || err.type === 'socket-error' || err.type === 'socket-closed') {
-      setConnPill('bad', 'Нет связи с сервером');
-      resetPeer();
-      scheduleRetry(2500);
-    } else {
-      setConnPill('bad', 'Переподключение (' + (err.type || 'net') + ')');
-      resetPeer();
-      scheduleRetry(2500);
+  c.on('open', () => {
+    if (conn !== c) return;
+    clearTimeout(hostWaitTimer);
+    connected = true;
+    setConnPill('ok', 'На связи • ' + room);
+    announce();
+  });
+  c.on('data', (m) => {
+    if (conn !== c) return;
+    if (m && m.t === 'welcome') clearInterval(helloTimer);
+    onMessage(m);
+  });
+  c.on('host-lost', () => {
+    if (conn !== c) return;
+    connected = false;
+    setConnPill('bad', c.serverOnline ? 'Проектор не отвечает — ждём…' : 'Нет связи с сервером — переподключаемся…');
+  });
+
+  clearTimeout(hostWaitTimer);
+  hostWaitTimer = setTimeout(() => {
+    if (conn === c && !c.open) {
+      setConnPill('bad', c.serverOnline ? 'Комната не найдена — проверь код' : 'Нет связи с сервером — переподключаемся…');
     }
-  });
+  }, 10000);
 }
 
-function scheduleRetry(ms) {
-  clearTimeout(retryTimer);
-  retryTimer = setTimeout(() => {
-    if (!connected) connectPeer();
-  }, ms);
+// Сообщаем проектору о себе; hello повторяется, пока не придёт подтверждение
+function announce() {
+  if (!conn || conn.closed) return;
+  clearInterval(helloTimer);
+  if (joined) {
+    const hello = () => conn && conn.sendRaw({ t: 'hello', cid, name: myState.name, squadId: welcomed ? myState.squadId : selectedSquad });
+    hello();
+    let tries = 0;
+    const link = conn;
+    let acked = false;
+    const onAck = (m) => { if (m && m.t === 'welcome') acked = true; };
+    link.on('data', onAck);
+    helloTimer = setInterval(() => {
+      if (conn !== link || link.closed || acked || ++tries > 20) { clearInterval(helloTimer); return; }
+      hello();
+    }, 1500);
+  } else {
+    conn.sendRaw({ t: 'peek', cid });
+  }
 }
 
 function ensureClientOnline() {
   if (!room) return;
-  if (!connected || !conn || !conn.open) {
-    scheduleRetry(200);
-  }
+  if (!conn || conn.closed) connectPeer();
+  else announce();
 }
 window.addEventListener('online', ensureClientOnline);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') ensureClientOnline();
 });
-
-function openConn() {
-  if (!peer || peer.destroyed || !peerReady) {
-    connectPeer();
-    return;
-  }
-  if (conn) { try { conn.close(); } catch (_) {} }
-  const c = (conn = peer.connect(PEER_PREFIX + room, { serialization: 'json', reliable: true }));
-  const to = setTimeout(() => {
-    if (c.open) return;
-    setConnPill('bad', 'Нет ответа проектора');
-    try { c.close(); } catch (_) {}
-    if (conn === c) scheduleRetry(1000);
-  }, 8000);
-
-  c.on('open', () => {
-    clearTimeout(to);
-    connected = true;
-    setConnPill('ok', 'На связи • ' + room);
-    if (joined) {
-      c.send({ t: 'hello', cid, name: myState.name, squadId: welcomed ? myState.squadId : selectedSquad });
-    } else {
-      c.send({ t: 'peek', cid });
-    }
-  });
-  c.on('data', onMessage);
-  c.on('close', () => {
-    if (conn !== c) return;
-    connected = false;
-    setConnPill('bad', 'Связь потеряна…');
-    scheduleRetry(1200);
-  });
-  c.on('error', () => {
-    if (conn !== c) return;
-    connected = false;
-    setConnPill('bad', 'Ошибка связи…');
-    scheduleRetry(1500);
-  });
-}
 
 function onMessage(m) {
   if (!m || !m.t) return;

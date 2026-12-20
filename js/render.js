@@ -1,5 +1,5 @@
 // 2D Canvas рендерер ночной погони ФСБ для проектора (HiDPI 16:9)
-import { clamp } from './shared.js';
+import { clamp } from './shared.js?v=6';
 
 function roundRectPath(ctx, x, y, w, h, r) {
   const rad = Math.min(r, w / 2, h / 2);
